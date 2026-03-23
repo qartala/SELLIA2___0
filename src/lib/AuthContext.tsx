@@ -16,6 +16,12 @@ interface User {
   has_integrations?: number | boolean;
   has_settings?: number | boolean;
   plan?: string;
+  onboarding_completed?: boolean;
+  agent_name?: string;
+  agent_tone?: string;
+  industry?: string;
+  country?: string;
+  company_logo?: string;
 }
 
 interface AuthContextType {

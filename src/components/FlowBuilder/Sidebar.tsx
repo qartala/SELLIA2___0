@@ -1,5 +1,5 @@
 import { DragEvent, useEffect, useState } from 'react';
-import { MessageSquare, Zap, GitBranch, Webhook, Bot, Mail, Database, Send } from 'lucide-react';
+import { MessageSquare, Zap, GitBranch, Webhook, Bot, Mail, Database, Send, Clock, BarChart2, User, Globe, Pencil } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const nodeTypes = [
@@ -34,6 +34,54 @@ const nodeTypes = [
     icon: Webhook,
     iconName: 'webhook',
     color: 'slate'
+  },
+  {
+    type: 'delay',
+    label: 'Delay (Espera)',
+    description: 'Pausa el flujo un tiempo configurable',
+    icon: Clock,
+    iconName: 'clock',
+    color: 'yellow'
+  },
+  {
+    type: 'ifelse',
+    label: 'Condición If/Else',
+    description: 'Bifurca según score, canal o estado',
+    icon: GitBranch,
+    iconName: 'branch',
+    color: 'blue'
+  },
+  {
+    type: 'abtest',
+    label: 'A/B Test',
+    description: 'Divide el tráfico con porcentajes',
+    icon: BarChart2,
+    iconName: 'chart',
+    color: 'purple'
+  },
+  {
+    type: 'assign',
+    label: 'Asignar Agente',
+    description: 'Transfiere a un agente humano',
+    icon: User,
+    iconName: 'user',
+    color: 'green'
+  },
+  {
+    type: 'webhookcall',
+    label: 'Webhook Externo',
+    description: 'Llama a una URL con contexto del lead',
+    icon: Globe,
+    iconName: 'globe',
+    color: 'gray'
+  },
+  {
+    type: 'updatelead',
+    label: 'Actualizar Lead',
+    description: 'Modifica status, score o tags del lead',
+    icon: Pencil,
+    iconName: 'pencil',
+    color: 'teal'
   },
   {
     type: 'action',
@@ -85,6 +133,42 @@ const colorMap = {
     lightHover: 'hover:border-slate-400',
     darkIcon: 'bg-slate-700 text-slate-200',
     darkHover: 'hover:border-slate-500',
+  },
+  yellow: {
+    lightIcon: 'bg-yellow-100 text-yellow-600',
+    lightHover: 'hover:border-yellow-300',
+    darkIcon: 'bg-yellow-500/15 text-yellow-300',
+    darkHover: 'hover:border-yellow-500/30',
+  },
+  blue: {
+    lightIcon: 'bg-blue-100 text-blue-600',
+    lightHover: 'hover:border-blue-300',
+    darkIcon: 'bg-blue-500/15 text-blue-300',
+    darkHover: 'hover:border-blue-500/30',
+  },
+  purple: {
+    lightIcon: 'bg-purple-100 text-purple-600',
+    lightHover: 'hover:border-purple-300',
+    darkIcon: 'bg-purple-500/15 text-purple-300',
+    darkHover: 'hover:border-purple-500/30',
+  },
+  green: {
+    lightIcon: 'bg-green-100 text-green-600',
+    lightHover: 'hover:border-green-300',
+    darkIcon: 'bg-green-500/15 text-green-300',
+    darkHover: 'hover:border-green-500/30',
+  },
+  gray: {
+    lightIcon: 'bg-slate-100 text-slate-500',
+    lightHover: 'hover:border-slate-300',
+    darkIcon: 'bg-slate-600 text-slate-300',
+    darkHover: 'hover:border-slate-500',
+  },
+  teal: {
+    lightIcon: 'bg-teal-100 text-teal-600',
+    lightHover: 'hover:border-teal-300',
+    darkIcon: 'bg-teal-500/15 text-teal-300',
+    darkHover: 'hover:border-teal-500/30',
   },
 } as const;
 
@@ -238,7 +322,7 @@ export default function Sidebar() {
             Lógica e Integraciones
           </h4>
           <div className="space-y-2">
-            {nodeTypes.filter(n => ['condition', 'integration'].includes(n.type)).map((node, i) => {
+            {nodeTypes.filter(n => ['condition', 'integration', 'delay', 'ifelse', 'abtest', 'assign', 'webhookcall', 'updatelead'].includes(n.type)).map((node, i) => {
               const styles = colorMap[node.color as keyof typeof colorMap];
               return (
                 <div

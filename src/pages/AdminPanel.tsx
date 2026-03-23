@@ -253,6 +253,7 @@ const NAV_GROUPS = [
     label: 'Sellia IA',
     items: [
       { key: 'chats', label: 'Chats Sellia', icon: MessageSquare },
+      { key: 'pipeline', label: 'Pipeline de Ventas', icon: TrendingUp },
       { key: 'whatsapp_sellia', label: 'WhatsApp Sellia', icon: Smartphone },
       { key: 'growth', label: 'Sellia Analyzer', icon: Activity },
     ],
@@ -261,7 +262,8 @@ const NAV_GROUPS = [
     label: 'Analytics',
     items: [
       { key: 'calendar', label: 'Calendario', icon: CalendarIcon },
-      { key: 'collections_admin', label: 'Cobranza', icon: DollarSign },
+      { key: 'collections_admin', label: 'Cobranza Clientes', icon: DollarSign },
+      { key: 'billing', label: 'Facturación Sellia', icon: TrendingUp },
     ],
   },
   {
@@ -349,6 +351,8 @@ export default function AdminPanel() {
   const [growthResult, setGrowthResult] = useState<{
     summary: string; strengths: string[]; weaknesses: string[];
     suggestions: string[]; kbSuggestions: string[]; conversionScore: number;
+    topObjections?: string[];
+    conversionFunnel?: { nuevo: number; calificado: number; enNegociacion: number; cerradoGanado: number; cerradoPerdido: number };
   } | null>(null);
 
   // ── Sellia Chats ─────────────────────────────────────────────────────────
@@ -456,6 +460,35 @@ export default function AdminPanel() {
   const [analyzerClientId, setAnalyzerClientId] = useState<number | null>(null);
   const [analyzerStats, setAnalyzerStats] = useState<any | null>(null);
   const [analyzerStatsLoading, setAnalyzerStatsLoading] = useState(false);
+
+  // Pipeline de Ventas
+  const [pipelineView, setPipelineView] = useState<'kanban' | 'list'>('kanban');
+  const [pipelinePeriod, setPipelinePeriod] = useState<'all' | '7d' | '30d' | '90d'>('30d');
+
+  // Billing (Sellia subscriptions)
+  const [billingSummary, setBillingSummary] = useState<any | null>(null);
+  const [billingClients, setBillingClients] = useState<any[]>([]);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [billingAction, setBillingAction] = useState<number | null>(null);
+
+  // Email & notifications config tabs
+  const [emailTab, setEmailTab] = useState<'smtp' | 'templates' | 'rules' | 'log'>('smtp');
+  const [emailTemplates, setEmailTemplates] = useState<any[]>([]);
+  const [emailRules, setEmailRules] = useState<any[]>([]);
+  const [emailLog, setEmailLog] = useState<any[]>([]);
+  const [emailTabLoading, setEmailTabLoading] = useState(false);
+  const [templateEdit, setTemplateEdit] = useState<any | null>(null);
+
+  // Platform health
+  const [healthStatus, setHealthStatus] = useState<{ db: boolean; smtp: boolean; openai: boolean; whatsapp: boolean } | null>(null);
+
+  // Admin notification badge
+  const [notifBadge, setNotifBadge] = useState(0);
+
+  // KB versions
+  const [kbVersions, setKbVersions] = useState<any[]>([]);
+  const [kbVersionsLoading, setKbVersionsLoading] = useState(false);
+  const [showKbVersions, setShowKbVersions] = useState(false);
 
   // Fixed sellia accent — no theme picker
   const accentColor: ThemeKey = 'sellia';
@@ -628,6 +661,18 @@ export default function AdminPanel() {
     loadSelliaLeads();
     api.adminGetSelliaKb().then(d => { setSelliaKb(d.content); setSelliaAgentName(d.agentName); }).catch(() => { });
     api.adminGetSelliaCollectionPrompt().then(d => setSelliaCollectionPrompt(d.collection_prompt || '')).catch(() => {});
+    // Initial health check
+    api.adminGetHealth().then(setHealthStatus).catch(() => {});
+    // Initial notification badge
+    api.adminGetNotifications().then(d => setNotifBadge(d.total)).catch(() => {});
+  }, []);
+
+  // Poll notifications every 60s
+  useEffect(() => {
+    const poll = setInterval(() => {
+      api.adminGetNotifications().then(d => setNotifBadge(d.total)).catch(() => {});
+    }, 60000);
+    return () => clearInterval(poll);
   }, []);
 
   useEffect(() => {
@@ -639,8 +684,36 @@ export default function AdminPanel() {
       setAdminCollectionsLoading(true);
       api.getAllCollections().then(d => setAdminCollections(d)).catch(() => {}).finally(() => setAdminCollectionsLoading(false));
     }
+    if (activeSection === 'pipeline') {
+      loadSelliaLeads();
+    }
+    if (activeSection === 'billing') {
+      setBillingLoading(true);
+      Promise.all([api.adminGetBillingSummary(), api.adminGetBillingClients()])
+        .then(([summary, clients]) => { setBillingSummary(summary); setBillingClients(clients); })
+        .catch(() => {})
+        .finally(() => setBillingLoading(false));
+    }
+    if (activeSection === 'email_config') {
+      api.adminGetSmtpConfig().then(d => setSmtp({ host: d.host || '', port: String(d.port || 587), user: d.user || '', pass: '', fromName: d.from_name || 'Sellia', fromEmail: d.from_email || '', secure: d.use_tls === 1, enabled: true })).catch(() => {});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSection, calCurrentDate.toISOString().substring(0, 7)]);
+
+  // Load email tab data
+  useEffect(() => {
+    if (activeSection !== 'email_config') return;
+    setEmailTabLoading(true);
+    if (emailTab === 'templates') {
+      api.adminGetEmailTemplates().then(setEmailTemplates).catch(() => {}).finally(() => setEmailTabLoading(false));
+    } else if (emailTab === 'rules') {
+      api.adminGetEmailRules().then(setEmailRules).catch(() => {}).finally(() => setEmailTabLoading(false));
+    } else if (emailTab === 'log') {
+      api.adminGetEmailLog().then(setEmailLog).catch(() => {}).finally(() => setEmailTabLoading(false));
+    } else {
+      setEmailTabLoading(false);
+    }
+  }, [activeSection, emailTab]);
 
   // Poll messages every 3s for active Sellia lead
   useEffect(() => {
@@ -760,7 +833,7 @@ export default function AdminPanel() {
   const saveSmtp = async () => {
     setSmtpSaving(true);
     try {
-      await api.updateSmtpConfig({ ...smtp, port: Number(smtp.port) });
+      await api.adminUpdateSmtpConfig({ host: smtp.host, port: Number(smtp.port), user: smtp.user, password: smtp.pass, from_name: smtp.fromName, from_email: smtp.fromEmail, use_tls: smtp.secure ? 1 : 0 });
       setSmtpToast({ msg: '✓ Configuración SMTP guardada.', ok: true });
     } catch (e: any) {
       setSmtpToast({ msg: e.message || 'Error al guardar', ok: false });
@@ -777,7 +850,7 @@ export default function AdminPanel() {
     }
     setSmtpTesting(true);
     try {
-      const r = await api.testSmtp(smtpTestEmail);
+      const r = await api.adminTestSmtp(smtpTestEmail);
       setSmtpToast({ msg: r.message || '✓ Email de prueba enviado.', ok: true });
     } catch (e: any) {
       setSmtpToast({ msg: e.message || 'Error al enviar email de prueba', ok: false });
@@ -918,7 +991,7 @@ export default function AdminPanel() {
   useEffect(() => { loadSubAdmins(); }, []);
 
   useEffect(() => {
-    api.getSmtpConfig().then(setSmtp).catch(() => {});
+    api.adminGetSmtpConfig().then(d => setSmtp({ host: d.host || '', port: String(d.port || 587), user: d.user || '', pass: '', fromName: d.from_name || 'Sellia', fromEmail: d.from_email || '', secure: d.use_tls === 1, enabled: true })).catch(() => {});
   }, []);
 
   // Poll for chat inactivity notifications
@@ -1043,7 +1116,7 @@ export default function AdminPanel() {
   // ── Sellia Chats functions ───────────────────────────────────────────────
   const loadSelliaLeads = async () => {
     try {
-      const leads = await api.getLeads();
+      const leads = await api.adminGetSelliaLeads();
       setSelliaLeads(leads);
     } catch { }
   };
@@ -1209,8 +1282,10 @@ export default function AdminPanel() {
               title="Notificaciones"
             >
               <Bell className="w-4 h-4" />
-              {adminNotifs.filter(n => !n.read).length > 0 && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500"></span>
+              {(adminNotifs.filter(n => !n.read).length > 0 || notifBadge > 0) && (
+                <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                  {notifBadge > 0 ? notifBadge : adminNotifs.filter(n => !n.read).length}
+                </span>
               )}
             </button>
             {showNotifPanel && (
@@ -1440,30 +1515,43 @@ export default function AdminPanel() {
 
                   {/* Health metrics */}
                   <div className={cn(card, "p-5 space-y-4")}>
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-500/15 flex items-center justify-center">
-                        <Activity className="w-4 h-4 text-emerald-400" />
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-lg bg-emerald-500/15 flex items-center justify-center">
+                          <Activity className="w-4 h-4 text-emerald-400" />
+                        </div>
+                        <div>
+                          <p className={cn("text-sm font-semibold", dm ? "text-white" : "text-slate-900")}>Salud del Sistema</p>
+                          <p className={cn("text-xs", dm ? "text-slate-500" : "text-slate-500")}>Estado en tiempo real</p>
+                        </div>
                       </div>
-                      <div>
-                        <p className={cn("text-sm font-semibold", dm ? "text-white" : "text-slate-900")}>Salud de la Plataforma</p>
-                        <p className={cn("text-xs", dm ? "text-slate-500" : "text-slate-500")}>Indicadores clave</p>
+                      <button onClick={() => api.adminGetHealth().then(setHealthStatus).catch(() => {})} className={cn("p-1.5 rounded-lg transition-colors", dm ? "hover:bg-slate-800 text-slate-400" : "hover:bg-slate-100 text-slate-400")}>
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="space-y-2.5">
+                      {[
+                        { label: 'Base de datos', key: 'db' as const },
+                        { label: 'SMTP Email', key: 'smtp' as const },
+                        { label: 'OpenAI', key: 'openai' as const },
+                        { label: 'WhatsApp', key: 'whatsapp' as const },
+                      ].map(s => {
+                        const ok = healthStatus ? healthStatus[s.key] : null;
+                        return (
+                          <div key={s.label} className="flex items-center justify-between">
+                            <span className={cn("text-xs", dm ? "text-slate-400" : "text-slate-500")}>{s.label}</span>
+                            <span className={cn("text-xs font-bold flex items-center gap-1", ok === null ? "text-slate-500" : ok ? "text-emerald-400" : "text-rose-400")}>
+                              <span className={cn("w-1.5 h-1.5 rounded-full", ok === null ? "bg-slate-600" : ok ? "bg-emerald-400" : "bg-rose-400")} />
+                              {ok === null ? '—' : ok ? 'OK' : 'Error'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <div className="flex items-center justify-between pt-1 border-t border-slate-700/30">
+                        <span className={cn("text-xs", dm ? "text-slate-400" : "text-slate-500")}>MRR estimado</span>
+                        <span className="text-xs font-bold text-emerald-400">${(stats as any).mrr?.toLocaleString() || users.reduce((acc, u) => acc + (u.plan === 'Enterprise' ? 199 : u.plan === 'Pro' ? 99 : 49), 0)}/mes</span>
                       </div>
                     </div>
-                    {loading ? <div className="h-20 animate-pulse rounded-lg bg-slate-700/30" /> : (
-                      <div className="space-y-2.5">
-                        {[
-                          { label: 'Tasa de activación', value: users.length ? `${Math.round(stats.activeUsers / users.length * 100)}%` : '0%', ok: true },
-                          { label: 'MRR estimado', value: `$${users.reduce((acc, u) => acc + (u.plan === 'Enterprise' ? 199 : u.plan === 'Pro' ? 99 : 49), 0).toLocaleString()}/mes`, ok: true },
-                          { label: 'Clientes inactivos', value: `${users.filter(u => !u.is_active).length}`, ok: users.filter(u => !u.is_active).length === 0 },
-                          { label: 'Leads totales gestionados', value: stats.totalLeads.toLocaleString(), ok: true },
-                        ].map(m => (
-                          <div key={m.label} className="flex items-center justify-between">
-                            <span className={cn("text-xs", dm ? "text-slate-400" : "text-slate-500")}>{m.label}</span>
-                            <span className={cn("text-xs font-bold", m.ok ? "text-emerald-400" : "text-rose-400")}>{m.value}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
 
                   {/* Quick actions */}
@@ -1941,7 +2029,15 @@ export default function AdminPanel() {
                             />
                           </div>
                           <div className="flex items-center justify-between">
-                            <span className={cn("text-xs", dm ? "text-slate-500" : "text-slate-400")}>{kbContent.length} caracteres</span>
+                            <div className="flex items-center gap-2">
+                              <span className={cn("text-xs", dm ? "text-slate-500" : "text-slate-400")}>{kbContent.length} caracteres</span>
+                              <button
+                                onClick={async () => { setKbVersionsLoading(true); setShowKbVersions(true); api.adminGetKbVersions(kbUserId!).then(setKbVersions).catch(() => {}).finally(() => setKbVersionsLoading(false)); }}
+                                className={cn("text-xs px-2.5 py-1 rounded-lg border transition-colors", dm ? "border-slate-700 text-slate-400 hover:bg-slate-800" : "border-slate-200 text-slate-500 hover:bg-slate-50")}
+                              >
+                                Versiones
+                              </button>
+                            </div>
                             <button
                               onClick={async () => {
                                 setKbSaving(true);
@@ -1962,6 +2058,31 @@ export default function AdminPanel() {
                               Guardar KB
                             </button>
                           </div>
+                          {/* KB Versions panel */}
+                          {showKbVersions && (
+                            <div className={cn("rounded-xl border p-4 space-y-3", dm ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-200")}>
+                              <div className="flex items-center justify-between">
+                                <p className={cn("text-sm font-medium", dm ? "text-white" : "text-slate-900")}>Versiones anteriores (últimas 5)</p>
+                                <button onClick={() => setShowKbVersions(false)} className="text-slate-400 hover:text-slate-300"><X className="w-4 h-4" /></button>
+                              </div>
+                              {kbVersionsLoading ? <div className="text-center py-3"><RefreshCw className="w-4 h-4 animate-spin mx-auto text-slate-400" /></div>
+                              : kbVersions.length === 0 ? <p className="text-xs text-slate-400 text-center py-2">No hay versiones guardadas.</p>
+                              : kbVersions.map((v: any) => (
+                                <div key={v.id} className={cn("flex items-center justify-between p-2 rounded-lg", dm ? "bg-slate-900" : "bg-white border border-slate-200")}>
+                                  <div>
+                                    <p className={cn("text-xs font-medium", dm ? "text-slate-300" : "text-slate-700")}>{v.agent_name} — {v.saved_at?.split('T')[0]}</p>
+                                    <p className={cn("text-xs italic truncate max-w-xs", dm ? "text-slate-500" : "text-slate-400")}>"{v.preview}..."</p>
+                                  </div>
+                                  <button
+                                    onClick={async () => { await api.adminRestoreKbVersion(kbUserId!, v.id); const kb = await api.adminGetUserKnowledge(kbUserId!); setKbContent(kb.content); setShowKbVersions(false); }}
+                                    className={cn("text-xs px-2.5 py-1 rounded-lg font-medium", T.btn, "text-white")}
+                                  >
+                                    Restaurar
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           {kbToast && (
                             <div className={cn("px-4 py-3 rounded-xl text-sm font-medium flex items-center gap-2 border", kbToast.ok
                               ? dm ? "bg-emerald-900 border-emerald-700 text-emerald-200" : "bg-emerald-50 border-emerald-200 text-emerald-700"
@@ -2398,6 +2519,49 @@ export default function AdminPanel() {
                           </ul>
                         </div>
                       )}
+
+                      {/* Top Objections */}
+                      {growthResult.topObjections && growthResult.topObjections.length > 0 && (
+                        <div className={cn("rounded-xl border p-4 space-y-3", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                          <p className={cn("text-sm font-semibold", dm ? "text-white" : "text-slate-900")}>Principales Objeciones Detectadas</p>
+                          <div className="flex flex-wrap gap-2">
+                            {growthResult.topObjections.map((o, i) => (
+                              <span key={i} className={cn("text-xs px-2.5 py-1 rounded-full border font-medium", dm ? "bg-rose-500/10 border-rose-500/20 text-rose-300" : "bg-rose-50 border-rose-200 text-rose-700")}>
+                                {o}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Conversion Funnel */}
+                      {growthResult.conversionFunnel && (
+                        <div className={cn("rounded-xl border p-4 space-y-3", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                          <p className={cn("text-sm font-semibold", dm ? "text-white" : "text-slate-900")}>Embudo de Conversión</p>
+                          <div className="space-y-2">
+                            {[
+                              { label: 'Nuevos', key: 'nuevo', color: 'bg-slate-400' },
+                              { label: 'Calificados', key: 'calificado', color: 'bg-blue-400' },
+                              { label: 'En Negociación', key: 'enNegociacion', color: 'bg-amber-400' },
+                              { label: 'Cerrado Ganado', key: 'cerradoGanado', color: 'bg-emerald-400' },
+                              { label: 'Cerrado Perdido', key: 'cerradoPerdido', color: 'bg-rose-400' },
+                            ].map(f => {
+                              const val = (growthResult.conversionFunnel as any)[f.key] || 0;
+                              return (
+                                <div key={f.key}>
+                                  <div className="flex items-center justify-between mb-1">
+                                    <span className={cn("text-xs", dm ? "text-slate-400" : "text-slate-600")}>{f.label}</span>
+                                    <span className={cn("text-xs font-bold", dm ? "text-slate-300" : "text-slate-700")}>{val}%</span>
+                                  </div>
+                                  <div className={cn("h-1.5 rounded-full", dm ? "bg-slate-800" : "bg-slate-100")}>
+                                    <div className={cn("h-1.5 rounded-full transition-all", f.color)} style={{ width: `${val}%` }} />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2413,6 +2577,311 @@ export default function AdminPanel() {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* ── Pipeline de Ventas ───────────────────────────────────────────── */}
+            {activeSection === 'pipeline' && (
+              <div className="space-y-6">
+                {/* Header */}
+                <div className="flex items-center justify-between flex-wrap gap-3">
+                  <div>
+                    <h2 className={cn("text-xl font-bold", dm ? "text-white" : "text-slate-900")}>Pipeline de Ventas Sellia</h2>
+                    <p className={cn("text-sm mt-0.5", dm ? "text-slate-400" : "text-slate-500")}>Prospectos gestionados por la IA para vender Sellia — actualización en tiempo real.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {/* Período */}
+                    <div className={cn("flex rounded-lg border overflow-hidden text-xs", dm ? "border-slate-700" : T.border)}>
+                      {(['all','7d','30d','90d'] as const).map(p => (
+                        <button key={p} onClick={() => setPipelinePeriod(p)} className={cn("px-3 py-1.5 font-medium transition-colors", pipelinePeriod === p ? cn(T.activeNav) : dm ? "text-slate-400 hover:text-white" : cn("text-slate-600", T.hover50))}>
+                          {p === 'all' ? 'Todo' : p === '7d' ? '7 días' : p === '30d' ? '30 días' : '90 días'}
+                        </button>
+                      ))}
+                    </div>
+                    {/* Vista */}
+                    <div className={cn("flex rounded-lg border overflow-hidden text-xs", dm ? "border-slate-700" : T.border)}>
+                      <button onClick={() => setPipelineView('kanban')} className={cn("px-3 py-1.5 font-medium transition-colors flex items-center gap-1.5", pipelineView === 'kanban' ? cn(T.activeNav) : dm ? "text-slate-400 hover:text-white" : cn("text-slate-600", T.hover50))}>
+                        <LayoutDashboard className="w-3.5 h-3.5" /> Kanban
+                      </button>
+                      <button onClick={() => setPipelineView('list')} className={cn("px-3 py-1.5 font-medium transition-colors flex items-center gap-1.5", pipelineView === 'list' ? cn(T.activeNav) : dm ? "text-slate-400 hover:text-white" : cn("text-slate-600", T.hover50))}>
+                        <FileText className="w-3.5 h-3.5" /> Lista
+                      </button>
+                    </div>
+                    <button onClick={() => { setActiveSection('chats'); setShowNewSelliaLead(true); }} className={cn("flex items-center gap-2 px-3 py-1.5 text-white rounded-lg text-xs font-medium transition-colors", T.btn)}>
+                      <Plus className="w-3.5 h-3.5" /> Nuevo prospecto
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const now = Date.now();
+                  const periodMs = pipelinePeriod === '7d' ? 7*86400000 : pipelinePeriod === '30d' ? 30*86400000 : pipelinePeriod === '90d' ? 90*86400000 : Infinity;
+                  const filtered = selliaLeads.filter(l => pipelinePeriod === 'all' ? true : now - new Date(l.created_at).getTime() <= periodMs);
+                  const total = filtered.length;
+                  const won = filtered.filter(l => l.status === 'Cerrado Ganado').length;
+                  const lost = filtered.filter(l => l.status === 'Cerrado Perdido').length;
+                  const inProgress = filtered.filter(l => ['Calificado','En Negociación'].includes(l.status)).length;
+                  const conversionRate = total > 0 ? ((won / total) * 100).toFixed(1) : '0.0';
+
+                  return (
+                    <>
+                      {/* KPIs */}
+                      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                        {[
+                          { label: 'Total Prospectos', value: total, color: dm ? 'text-white' : 'text-slate-900', sub: 'En el período' },
+                          { label: 'En Proceso', value: inProgress, color: 'text-blue-500', sub: 'Calificados + Negociando' },
+                          { label: 'Ventas Cerradas', value: won, color: 'text-emerald-500', sub: `$${won * 99} est.` },
+                          { label: 'Perdidos', value: lost, color: 'text-rose-500', sub: 'Cerrado Perdido' },
+                          { label: 'Tasa Conversión', value: `${conversionRate}%`, color: parseFloat(conversionRate) >= 20 ? 'text-emerald-500' : parseFloat(conversionRate) >= 10 ? 'text-amber-500' : 'text-rose-500', sub: 'Ganados / Total' },
+                        ].map((kpi, i) => (
+                          <div key={i} className={cn("rounded-xl border p-4", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                            <p className={cn("text-xs font-medium", dm ? "text-slate-400" : "text-slate-500")}>{kpi.label}</p>
+                            <p className={cn("text-2xl font-bold mt-1", kpi.color)}>{kpi.value}</p>
+                            <p className={cn("text-xs mt-0.5", dm ? "text-slate-600" : "text-slate-400")}>{kpi.sub}</p>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Kanban view */}
+                      {pipelineView === 'kanban' && (() => {
+                        const COLUMNS = [
+                          { key: 'Nuevo',           label: 'Nuevo',           color: 'bg-slate-400',   light: dm ? 'border-slate-700 bg-slate-800/40' : 'border-slate-200 bg-slate-50' },
+                          { key: 'Calificado',      label: 'Calificado',      color: 'bg-blue-500',    light: dm ? 'border-blue-500/20 bg-blue-500/5' : 'border-blue-100 bg-blue-50' },
+                          { key: 'En Negociación',  label: 'En Negociación',  color: 'bg-amber-500',   light: dm ? 'border-amber-500/20 bg-amber-500/5' : 'border-amber-100 bg-amber-50' },
+                          { key: 'Cerrado Ganado',  label: 'Cerrado Ganado',  color: 'bg-emerald-500', light: dm ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-emerald-100 bg-emerald-50' },
+                          { key: 'Cerrado Perdido', label: 'Cerrado Perdido', color: 'bg-rose-500',    light: dm ? 'border-rose-500/20 bg-rose-500/5' : 'border-rose-100 bg-rose-50' },
+                        ];
+                        return (
+                          <div className="flex gap-4 overflow-x-auto pb-2" style={{ minHeight: 500 }}>
+                            {COLUMNS.map(col => {
+                              const colLeads = filtered.filter(l => l.status === col.key);
+                              return (
+                                <div key={col.key} className="flex-shrink-0 w-64 flex flex-col gap-2">
+                                  <div className={cn("flex items-center justify-between px-3 py-2 rounded-xl border", col.light)}>
+                                    <div className="flex items-center gap-2">
+                                      <span className={cn("w-2 h-2 rounded-full", col.color)} />
+                                      <span className={cn("text-xs font-semibold", dm ? "text-slate-200" : "text-slate-700")}>{col.label}</span>
+                                    </div>
+                                    <span className={cn("text-xs font-bold px-2 py-0.5 rounded-full", dm ? "bg-slate-700 text-slate-300" : "bg-white text-slate-600 shadow-sm")}>{colLeads.length}</span>
+                                  </div>
+                                  <div className="flex flex-col gap-2 flex-1">
+                                    {colLeads.length === 0 ? (
+                                      <div className={cn("rounded-xl border border-dashed p-4 text-center text-xs", dm ? "border-slate-700 text-slate-600" : "border-slate-200 text-slate-400")}>Sin prospectos</div>
+                                    ) : colLeads.map(lead => {
+                                      const lastMsg = lead.messages?.[lead.messages.length - 1];
+                                      const hoursAgo = lead.created_at ? Math.floor((Date.now() - new Date(lead.created_at).getTime()) / 3600000) : null;
+                                      return (
+                                        <div
+                                          key={lead.id}
+                                          onClick={() => { setActiveSection('chats'); setTimeout(() => selectSelliaLead(lead), 100); }}
+                                          className={cn("rounded-xl border p-3 cursor-pointer transition-all hover:shadow-md hover:-translate-y-0.5 group", dm ? "bg-slate-900 border-slate-800 hover:border-slate-600" : "bg-white border-slate-200 hover:border-slate-300 shadow-sm")}
+                                        >
+                                          <div className="flex items-start gap-2.5 mb-2">
+                                            <div className={cn("w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0",
+                                              col.key === 'Cerrado Ganado' ? "bg-emerald-500/20 text-emerald-500" :
+                                              col.key === 'Cerrado Perdido' ? "bg-rose-500/20 text-rose-400" :
+                                              col.key === 'En Negociación' ? "bg-amber-500/20 text-amber-500" :
+                                              col.key === 'Calificado' ? "bg-blue-500/20 text-blue-500" :
+                                              dm ? "bg-slate-700 text-slate-300" : "bg-slate-100 text-slate-600"
+                                            )}>
+                                              {(lead.name || '?').charAt(0).toUpperCase()}
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                              <p className={cn("text-sm font-semibold truncate", dm ? "text-white" : "text-slate-900")}>{lead.name}</p>
+                                              {lead.company && <p className={cn("text-xs truncate", dm ? "text-slate-500" : "text-slate-400")}>{lead.company}</p>}
+                                            </div>
+                                          </div>
+                                          {lastMsg && (
+                                            <p className={cn("text-xs truncate mb-2 px-1", dm ? "text-slate-500" : "text-slate-400")}>
+                                              {lastMsg.role === 'assistant' ? '🤖 ' : '💬 '}{lastMsg.content}
+                                            </p>
+                                          )}
+                                          <div className="flex items-center justify-between mt-1">
+                                            <span className={cn("text-[10px] px-1.5 py-0.5 rounded font-medium",
+                                              lead.channel === 'WhatsApp' ? "bg-emerald-500/15 text-emerald-500" :
+                                              lead.channel === 'Instagram' ? "bg-purple-500/15 text-purple-400" :
+                                              "bg-blue-500/15 text-blue-400"
+                                            )}>{lead.channel || 'WhatsApp'}</span>
+                                            {hoursAgo !== null && (
+                                              <span className={cn("text-[10px]", dm ? "text-slate-600" : "text-slate-400")}>
+                                                {hoursAgo < 24 ? `hace ${hoursAgo}h` : `hace ${Math.floor(hoursAgo/24)}d`}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {(lead.score ?? 0) > 0 && (
+                                            <div className={cn("mt-2 h-1 rounded-full overflow-hidden", dm ? "bg-slate-800" : "bg-slate-100")}>
+                                              <div className={cn("h-full rounded-full transition-all", lead.score > 80 ? "bg-emerald-500" : lead.score > 50 ? "bg-amber-500" : "bg-rose-400")} style={{ width: `${lead.score}%` }} />
+                                            </div>
+                                          )}
+                                          <div className="flex gap-1 mt-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                            {['Nuevo','Calificado','En Negociación','Cerrado Ganado','Cerrado Perdido']
+                                              .filter(s => s !== lead.status).slice(0, 3)
+                                              .map(newStatus => (
+                                                <button
+                                                  key={newStatus}
+                                                  onClick={async e => { e.stopPropagation(); await api.updateLead(lead.id, { status: newStatus }); setSelliaLeads(prev => prev.map(l => l.id === lead.id ? { ...l, status: newStatus } : l)); }}
+                                                  className={cn("text-[9px] px-1.5 py-0.5 rounded border font-medium transition-colors", dm ? "border-slate-600 text-slate-400 hover:bg-slate-700" : "border-slate-200 text-slate-500 hover:bg-slate-100")}
+                                                  title={`Mover a: ${newStatus}`}
+                                                >
+                                                  → {newStatus.split(' ').at(-1)}
+                                                </button>
+                                              ))
+                                            }
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+
+                      {/* List view */}
+                      {pipelineView === 'list' && (
+                        <div className={cn("rounded-xl border overflow-hidden", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                          <table className="w-full text-sm">
+                            <thead>
+                              <tr className={cn("border-b text-xs uppercase tracking-wider", dm ? "border-slate-800 text-slate-500 bg-slate-800/50" : "border-slate-100 text-slate-400 bg-slate-50")}>
+                                <th className="px-5 py-3 text-left">Prospecto</th>
+                                <th className="px-5 py-3 text-left">Canal</th>
+                                <th className="px-5 py-3 text-left">Estado</th>
+                                <th className="px-5 py-3 text-left">Score</th>
+                                <th className="px-5 py-3 text-left">Último mensaje</th>
+                                <th className="px-5 py-3 text-left">Creado</th>
+                                <th className="px-5 py-3 text-left">Acción</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {filtered.length === 0 ? (
+                                <tr><td colSpan={7} className={cn("px-5 py-10 text-center text-sm", dm ? "text-slate-500" : "text-slate-400")}>No hay prospectos en este período.</td></tr>
+                              ) : filtered.map((lead, i) => {
+                                const lastMsg = lead.messages?.[lead.messages.length - 1];
+                                return (
+                                  <tr
+                                    key={lead.id}
+                                    className={cn("border-b transition-colors cursor-pointer", dm ? "border-slate-800 hover:bg-slate-800/50" : "border-slate-100 hover:bg-slate-50", i === filtered.length - 1 && "border-0")}
+                                    onClick={() => { setActiveSection('chats'); setTimeout(() => selectSelliaLead(lead), 100); }}
+                                  >
+                                    <td className="px-5 py-3">
+                                      <div className="flex items-center gap-2.5">
+                                        <div className={cn("w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0", dm ? "bg-purple-500/20 text-purple-400" : "bg-purple-100 text-purple-600")}>
+                                          {(lead.name || '?').charAt(0).toUpperCase()}
+                                        </div>
+                                        <div>
+                                          <p className={cn("font-semibold", dm ? "text-white" : "text-slate-900")}>{lead.name}</p>
+                                          {lead.company && <p className={cn("text-xs", dm ? "text-slate-500" : "text-slate-400")}>{lead.company}</p>}
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td className="px-5 py-3">
+                                      <span className={cn("text-xs px-2 py-0.5 rounded font-medium", lead.channel === 'WhatsApp' ? "bg-emerald-500/15 text-emerald-500" : lead.channel === 'Instagram' ? "bg-purple-500/15 text-purple-400" : "bg-blue-500/15 text-blue-400")}>
+                                        {lead.channel || 'WhatsApp'}
+                                      </span>
+                                    </td>
+                                    <td className="px-5 py-3" onClick={e => e.stopPropagation()}>
+                                      <select
+                                        value={lead.status || 'Nuevo'}
+                                        onChange={async e => { const s = e.target.value; await api.updateLead(lead.id, { status: s }); setSelliaLeads(prev => prev.map(l => l.id === lead.id ? { ...l, status: s } : l)); }}
+                                        className={cn("text-xs px-2 py-1 rounded-lg border outline-none cursor-pointer font-medium",
+                                          lead.status === 'Cerrado Ganado' ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-500" :
+                                          lead.status === 'Cerrado Perdido' ? "bg-rose-500/15 border-rose-500/30 text-rose-400" :
+                                          lead.status === 'En Negociación' ? "bg-amber-500/15 border-amber-500/30 text-amber-500" :
+                                          lead.status === 'Calificado' ? "bg-blue-500/15 border-blue-500/30 text-blue-500" :
+                                          dm ? "bg-slate-800 border-slate-700 text-slate-300" : "bg-slate-100 border-slate-200 text-slate-600"
+                                        )}
+                                      >
+                                        {['Nuevo','Calificado','En Negociación','Cerrado Ganado','Cerrado Perdido'].map(s => (
+                                          <option key={s} value={s}>{s}</option>
+                                        ))}
+                                      </select>
+                                    </td>
+                                    <td className="px-5 py-3">
+                                      <div className="flex items-center gap-2">
+                                        <div className={cn("h-1.5 w-14 rounded-full overflow-hidden", dm ? "bg-slate-700" : "bg-slate-200")}>
+                                          <div className={cn("h-full rounded-full", (lead.score ?? 0) > 80 ? "bg-emerald-500" : (lead.score ?? 0) > 50 ? "bg-amber-500" : "bg-rose-400")} style={{ width: `${lead.score ?? 0}%` }} />
+                                        </div>
+                                        <span className={cn("text-xs font-medium", dm ? "text-slate-300" : "text-slate-600")}>{lead.score ?? 0}</span>
+                                      </div>
+                                    </td>
+                                    <td className={cn("px-5 py-3 max-w-xs truncate text-xs", dm ? "text-slate-400" : "text-slate-500")}>
+                                      {lastMsg ? `${lastMsg.role === 'assistant' ? '🤖 ' : '💬 '}${lastMsg.content}` : '—'}
+                                    </td>
+                                    <td className={cn("px-5 py-3 text-xs", dm ? "text-slate-500" : "text-slate-400")}>
+                                      {lead.created_at ? new Date(lead.created_at).toLocaleDateString('es-CL', { day:'numeric', month:'short' }) : '—'}
+                                    </td>
+                                    <td className="px-5 py-3">
+                                      <button
+                                        onClick={e => { e.stopPropagation(); setActiveSection('chats'); setTimeout(() => selectSelliaLead(lead), 100); }}
+                                        className={cn("text-xs px-2.5 py-1 rounded-lg border font-medium transition-colors", dm ? "border-slate-700 text-slate-400 hover:bg-slate-800" : cn(T.border, "text-slate-500 hover:bg-slate-50"))}
+                                      >
+                                        Ver chat
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {/* Charts */}
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        {/* Embudo */}
+                        <div className={cn("rounded-xl border p-5", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                          <h3 className={cn("text-sm font-semibold mb-4 flex items-center gap-2", dm ? "text-white" : "text-slate-900")}>
+                            <TrendingUp className="w-4 h-4 text-indigo-500" /> Embudo de Conversión
+                          </h3>
+                          {[
+                            { label: 'Nuevo', count: filtered.filter(l => l.status === 'Nuevo').length, color: 'bg-slate-400' },
+                            { label: 'Calificado', count: filtered.filter(l => l.status === 'Calificado').length, color: 'bg-blue-500' },
+                            { label: 'En Negociación', count: filtered.filter(l => l.status === 'En Negociación').length, color: 'bg-amber-500' },
+                            { label: 'Cerrado Ganado', count: filtered.filter(l => l.status === 'Cerrado Ganado').length, color: 'bg-emerald-500' },
+                            { label: 'Cerrado Perdido', count: filtered.filter(l => l.status === 'Cerrado Perdido').length, color: 'bg-rose-500' },
+                          ].map((stage, i) => (
+                            <div key={i} className="mb-2">
+                              <div className="flex justify-between items-center mb-1">
+                                <span className={cn("text-xs font-medium", dm ? "text-slate-300" : "text-slate-600")}>{stage.label}</span>
+                                <span className={cn("text-xs font-bold", dm ? "text-slate-200" : "text-slate-800")}>{stage.count}</span>
+                              </div>
+                              <div className={cn("h-5 rounded-lg overflow-hidden", dm ? "bg-slate-800" : "bg-slate-100")}>
+                                <div className={cn("h-full rounded-lg transition-all flex items-center px-2", stage.color)} style={{ width: total > 0 ? `${Math.max(4, (stage.count / total) * 100)}%` : '4%' }}>
+                                  {stage.count > 0 && <span className="text-[10px] text-white font-bold">{total > 0 ? ((stage.count / total) * 100).toFixed(0) : 0}%</span>}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Revenue */}
+                        <div className={cn("rounded-xl border p-5", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                          <h3 className={cn("text-sm font-semibold mb-4 flex items-center gap-2", dm ? "text-white" : "text-slate-900")}>
+                            <DollarSign className="w-4 h-4 text-emerald-500" /> Revenue del Pipeline
+                          </h3>
+                          <div className="space-y-3">
+                            {[
+                              { label: 'Ventas cerradas (ganadas)', value: `$${won * 99}/mes`, color: 'text-emerald-500', sub: `${won} clientes × $99 plan Pro est.` },
+                              { label: 'En negociación (potencial)', value: `$${filtered.filter(l=>l.status==='En Negociación').length * 99}/mes`, color: 'text-amber-500', sub: 'Si cierran todos' },
+                              { label: 'Proyección anual (cerrados)', value: `$${won * 99 * 12}`, color: 'text-indigo-500', sub: 'ARR con clientes actuales' },
+                              { label: 'Tasa de conversión', value: `${conversionRate}%`, color: parseFloat(conversionRate) >= 20 ? 'text-emerald-500' : 'text-amber-500', sub: `${won} ganados / ${total} totales` },
+                            ].map((item, i) => (
+                              <div key={i} className={cn("flex items-center justify-between p-3 rounded-lg border", dm ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-200")}>
+                                <div>
+                                  <p className={cn("text-xs font-medium", dm ? "text-slate-400" : "text-slate-500")}>{item.label}</p>
+                                  <p className={cn("text-[10px] mt-0.5", dm ? "text-slate-600" : "text-slate-400")}>{item.sub}</p>
+                                </div>
+                                <p className={cn("text-lg font-bold", item.color)}>{item.value}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
 
@@ -2837,17 +3306,7 @@ export default function AdminPanel() {
                                   )}>
                                     {selliaLead.status || 'Nuevo'}
                                   </span>
-                                  <button
-                                    onClick={() => {
-                                      setSelliaColPlanForm({ totalAmount: '', installmentsCount: '2', startDate: new Date().toISOString().split('T')[0], notes: '' });
-                                      setSelliaColPlanModal(true);
-                                    }}
-                                    title="Crear plan de cobranza para este lead"
-                                    className={cn("flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors", dm ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20" : "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100")}
-                                  >
-                                    <DollarSign className="w-3.5 h-3.5" />
-                                    Cobro
-                                  </button>
+                                  
                                   <button
                                     onClick={() => { setSelliaSimMode(s => !s); setSelliaSimInput(''); }}
                                     title={selliaSimMode ? 'Salir modo simulación' : 'Simular como cliente lead'}
@@ -3684,13 +4143,129 @@ export default function AdminPanel() {
                 </div>
               </div>
             )}
+            {/* ── Facturación Sellia ─────────────────────────────────────────── */}
+            {activeSection === 'billing' && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className={cn("text-xl font-bold", dm ? "text-white" : "text-slate-900")}>Facturación Sellia</h2>
+                    <p className={cn("text-sm mt-0.5", dm ? "text-slate-400" : "text-slate-500")}>Estado de suscripciones y cobros del servicio.</p>
+                  </div>
+                  <button onClick={() => { setBillingLoading(true); Promise.all([api.adminGetBillingSummary(), api.adminGetBillingClients()]).then(([s, c]) => { setBillingSummary(s); setBillingClients(c); }).catch(() => {}).finally(() => setBillingLoading(false)); }} className={cn("flex items-center gap-2 px-3 py-2 rounded-lg text-sm border transition-colors", dm ? "border-slate-700 text-slate-400 hover:bg-slate-800" : cn(T.border, "text-slate-500", T.hover50))}>
+                    <RefreshCw className={cn("w-4 h-4", billingLoading && "animate-spin")} /> Actualizar
+                  </button>
+                </div>
+
+                {/* Summary KPIs */}
+                {billingSummary && (
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                    {[
+                      { label: 'MRR', value: `$${billingSummary.mrr?.toLocaleString()}`, color: 'text-emerald-400' },
+                      { label: 'ARR', value: `$${billingSummary.arr?.toLocaleString()}`, color: 'text-blue-400' },
+                      { label: 'Activos', value: billingSummary.activeCount, color: 'text-emerald-400' },
+                      { label: 'Vencidos', value: billingSummary.overdueCount, color: billingSummary.overdueCount > 0 ? 'text-rose-400' : 'text-slate-400' },
+                      { label: 'Próx. 7 días', value: billingSummary.upcomingCount, color: 'text-amber-400' },
+                    ].map(k => (
+                      <div key={k.label} className={cn("rounded-xl border p-4", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                        <p className={cn("text-xs font-medium", dm ? "text-slate-400" : "text-slate-500")}>{k.label}</p>
+                        <p className={cn("text-2xl font-bold mt-1", k.color)}>{k.value}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Billing table */}
+                <div className={cn("rounded-xl border overflow-hidden", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                  {billingLoading ? (
+                    <div className="p-12 text-center"><RefreshCw className="w-6 h-6 animate-spin mx-auto text-slate-400" /></div>
+                  ) : billingClients.length === 0 ? (
+                    <div className="p-12 text-center"><DollarSign className="w-8 h-8 mx-auto mb-2 opacity-30 text-slate-400" /><p className={cn("text-sm", dm ? "text-slate-400" : "text-slate-500")}>No hay clientes con datos de facturación.</p></div>
+                  ) : (
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className={cn("border-b text-xs font-medium", dm ? "border-slate-800 text-slate-400 bg-slate-800/40" : "border-slate-100 text-slate-500 bg-slate-50")}>
+                          <th className="text-left px-4 py-3">Cliente</th>
+                          <th className="text-left px-4 py-3">Plan</th>
+                          <th className="text-left px-4 py-3">Precio/mes</th>
+                          <th className="text-left px-4 py-3">Estado</th>
+                          <th className="text-left px-4 py-3">Próx. cobro</th>
+                          <th className="text-left px-4 py-3">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {billingClients.map((b: any) => {
+                          const isLoading = billingAction === b.user_id;
+                          const statusColor = b.billing_status === 'active' ? 'text-emerald-400 bg-emerald-400/10' : b.billing_status === 'overdue' ? 'text-amber-400 bg-amber-400/10' : 'text-rose-400 bg-rose-400/10';
+                          return (
+                            <tr key={b.user_id} className={cn("border-b", dm ? "border-slate-800 hover:bg-slate-800/40" : "border-slate-100 hover:bg-slate-50")}>
+                              <td className="px-4 py-3">
+                                <div className={cn("font-medium text-sm", dm ? "text-white" : "text-slate-900")}>{b.name || b.company || b.email}</div>
+                                <div className={cn("text-xs", dm ? "text-slate-500" : "text-slate-400")}>{b.email}</div>
+                              </td>
+                              <td className={cn("px-4 py-3 text-sm", dm ? "text-slate-300" : "text-slate-600")}>{b.plan || 'Básico'}</td>
+                              <td className={cn("px-4 py-3 font-medium", dm ? "text-white" : "text-slate-900")}>${b.price_monthly || 49}</td>
+                              <td className="px-4 py-3">
+                                <span className={cn("text-xs px-2 py-0.5 rounded-full font-medium", statusColor)}>
+                                  {b.billing_status === 'active' ? 'Activo' : b.billing_status === 'overdue' ? 'Vencido' : b.billing_status === 'trial' ? 'Trial' : 'Cancelado'}
+                                </span>
+                              </td>
+                              <td className={cn("px-4 py-3 text-xs", dm ? "text-slate-400" : "text-slate-500")}>{b.next_billing_date ? b.next_billing_date.split('T')[0] : '—'}</td>
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-1.5">
+                                  {b.billing_status !== 'active' && (
+                                    <button
+                                      onClick={async () => { setBillingAction(b.user_id); try { await (b.billing_status === 'cancelled' ? api.adminBillingReactivate(b.user_id) : api.adminBillingPay(b.user_id)); const [s, c] = await Promise.all([api.adminGetBillingSummary(), api.adminGetBillingClients()]); setBillingSummary(s); setBillingClients(c); } catch {} setBillingAction(null); }}
+                                      disabled={isLoading}
+                                      className="px-2.5 py-1 text-xs font-medium rounded-lg bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 transition-colors disabled:opacity-40"
+                                    >
+                                      {isLoading ? '...' : b.billing_status === 'cancelled' ? 'Reactivar' : 'Marcar pagado'}
+                                    </button>
+                                  )}
+                                  {b.billing_status === 'active' && (
+                                    <button
+                                      onClick={async () => { if (!confirm('¿Suspender acceso a este cliente?')) return; setBillingAction(b.user_id); try { await api.adminBillingSuspend(b.user_id); const [s, c] = await Promise.all([api.adminGetBillingSummary(), api.adminGetBillingClients()]); setBillingSummary(s); setBillingClients(c); } catch {} setBillingAction(null); }}
+                                      disabled={isLoading}
+                                      className="px-2.5 py-1 text-xs font-medium rounded-lg bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 transition-colors disabled:opacity-40"
+                                    >
+                                      {isLoading ? '...' : 'Suspender'}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* ── Email & Notificaciones ─────────────────────────────────────── */}
             {activeSection === 'email_config' && (
-              <div className="space-y-6 max-w-xl">
-                <div>
-                  <h2 className={cn("text-xl font-bold", dm ? "text-white" : "text-slate-900")}>Email & Notificaciones</h2>
-                  <p className={cn("text-sm mt-0.5", dm ? "text-slate-400" : "text-slate-500")}>Configura el servidor SMTP global que Sellia usa para enviar emails a admins y clientes.</p>
+              <div className="space-y-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className={cn("text-xl font-bold", dm ? "text-white" : "text-slate-900")}>Email & Notificaciones</h2>
+                    <p className={cn("text-sm mt-0.5", dm ? "text-slate-400" : "text-slate-500")}>SMTP global, plantillas, reglas y log de emails enviados.</p>
+                  </div>
                 </div>
+
+                {/* Tabs */}
+                <div className={cn("flex gap-1 p-1 rounded-xl w-fit", dm ? "bg-slate-800" : "bg-slate-100")}>
+                  {(['smtp', 'templates', 'rules', 'log'] as const).map(tab => (
+                    <button key={tab} onClick={() => setEmailTab(tab)} className={cn("px-4 py-1.5 rounded-lg text-sm font-medium transition-colors capitalize", emailTab === tab ? cn(T.activeNav) : dm ? "text-slate-400 hover:text-white" : "text-slate-500 hover:text-slate-900")}>
+                      {tab === 'smtp' ? 'SMTP' : tab === 'templates' ? 'Plantillas' : tab === 'rules' ? 'Reglas' : 'Log'}
+                    </button>
+                  ))}
+                </div>
+
+                {emailTabLoading && <div className="flex justify-center py-8"><RefreshCw className="w-5 h-5 animate-spin text-slate-400" /></div>}
+
+                {/* SMTP tab (original content, kept inline) */}
+                {emailTab === 'smtp' && !emailTabLoading && (
+                  <div className="space-y-6 max-w-xl">
 
                 <div className={cn("rounded-xl border", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
                   <div className={cn("px-6 py-4 border-b flex items-center justify-between", dm ? "border-slate-800" : "border-slate-100")}>
@@ -3790,6 +4365,137 @@ export default function AdminPanel() {
                     <li className="flex items-start gap-2"><span className="text-blue-400 mt-0.5">💡</span> Para Gmail: activa <em>verificación en 2 pasos</em> y genera una <em>App Password</em> en tu cuenta Google</li>
                   </ul>
                 </div>
+                  </div>
+                )}
+
+                {/* ── Templates tab ── */}
+                {emailTab === 'templates' && !emailTabLoading && (
+                  <div className="space-y-4">
+                    {emailTemplates.length === 0 ? (
+                      <div className="text-center py-8 text-slate-400">No hay plantillas configuradas.</div>
+                    ) : emailTemplates.map((tpl: any) => (
+                      <div key={tpl.key} className={cn("rounded-xl border", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                        <div className={cn("px-5 py-4 border-b flex items-center justify-between", dm ? "border-slate-800" : "border-slate-100")}>
+                          <div>
+                            <p className={cn("font-semibold text-sm", dm ? "text-white" : "text-slate-900")}>{tpl.name}</p>
+                            <p className={cn("text-xs mt-0.5", dm ? "text-slate-400" : "text-slate-500")}>Clave: {tpl.key}</p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span className={cn("text-xs px-2 py-0.5 rounded-full", tpl.active ? "bg-emerald-400/10 text-emerald-400" : "bg-slate-500/10 text-slate-400")}>{tpl.active ? 'Activo' : 'Inactivo'}</span>
+                            <button onClick={() => setTemplateEdit(tpl)} className={cn("px-3 py-1.5 text-xs font-medium rounded-lg transition-colors", dm ? "bg-slate-800 hover:bg-slate-700 text-slate-300" : "bg-slate-100 hover:bg-slate-200 text-slate-700")}>Editar</button>
+                          </div>
+                        </div>
+                        <div className="px-5 py-3">
+                          <p className={cn("text-xs font-medium mb-1", dm ? "text-slate-400" : "text-slate-500")}>Asunto: <span className={dm ? "text-slate-300" : "text-slate-700"}>{tpl.subject}</span></p>
+                        </div>
+                      </div>
+                    ))}
+                    {/* Template editor modal */}
+                    {templateEdit && (
+                      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+                        <div className={cn("w-full max-w-xl rounded-2xl border shadow-2xl", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200")}>
+                          <div className={cn("px-6 py-4 border-b flex items-center justify-between", dm ? "border-slate-800" : "border-slate-100")}>
+                            <h3 className={cn("font-bold", dm ? "text-white" : "text-slate-900")}>Editar: {templateEdit.name}</h3>
+                            <button onClick={() => setTemplateEdit(null)} className="text-slate-400 hover:text-slate-300"><X className="w-5 h-5" /></button>
+                          </div>
+                          <div className="p-6 space-y-4">
+                            <div>
+                              <label className={cn("block text-xs font-medium mb-1.5", dm ? "text-slate-400" : "text-slate-500")}>Asunto</label>
+                              <input value={templateEdit.subject} onChange={e => setTemplateEdit((p: any) => ({ ...p, subject: e.target.value }))} className={inputCls} />
+                            </div>
+                            <div>
+                              <label className={cn("block text-xs font-medium mb-1.5", dm ? "text-slate-400" : "text-slate-500")}>Cuerpo HTML (usa {`{{variable}}`})</label>
+                              <textarea value={templateEdit.body_html} onChange={e => setTemplateEdit((p: any) => ({ ...p, body_html: e.target.value }))} rows={8} className={cn(inputCls, "font-mono text-xs resize-none")} />
+                            </div>
+                            <div className="flex items-center gap-2 cursor-pointer" onClick={() => setTemplateEdit((p: any) => ({ ...p, active: !p.active }))}>
+                              <div className={cn("w-4 h-4 rounded border flex items-center justify-center", templateEdit.active ? "bg-emerald-500 border-emerald-500" : dm ? "border-slate-600" : "border-slate-300")}>
+                                {templateEdit.active && <Check className="w-3 h-3 text-white" />}
+                              </div>
+                              <span className={cn("text-sm", dm ? "text-slate-300" : "text-slate-700")}>Activo</span>
+                            </div>
+                          </div>
+                          <div className={cn("px-6 py-4 border-t flex justify-end gap-3", dm ? "border-slate-800" : "border-slate-100")}>
+                            <button onClick={() => setTemplateEdit(null)} className={cn("px-4 py-2 text-sm rounded-lg border", dm ? "border-slate-700 text-slate-400 hover:bg-slate-800" : "border-slate-200 text-slate-500 hover:bg-slate-50")}>Cancelar</button>
+                            <button onClick={async () => { await api.adminUpdateEmailTemplate(templateEdit.key, { name: templateEdit.name, subject: templateEdit.subject, body_html: templateEdit.body_html, active: templateEdit.active }); api.adminGetEmailTemplates().then(setEmailTemplates); setTemplateEdit(null); }} className={cn("px-4 py-2 text-sm font-medium rounded-lg text-white", T.btn)}>Guardar</button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* ── Rules tab ── */}
+                {emailTab === 'rules' && !emailTabLoading && (
+                  <div className="space-y-4 max-w-2xl">
+                    {emailRules.map((rule: any, idx: number) => (
+                      <div key={rule.key} className={cn("rounded-xl border p-5", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="flex-1">
+                            <p className={cn("font-semibold text-sm", dm ? "text-white" : "text-slate-900")}>{rule.label}</p>
+                            <p className={cn("text-xs mt-0.5 mb-3", dm ? "text-slate-400" : "text-slate-500")}>Clave: {rule.key}</p>
+                            <div className="grid grid-cols-2 gap-3">
+                              {rule.threshold !== null && (
+                                <div>
+                                  <label className={cn("block text-xs font-medium mb-1", dm ? "text-slate-400" : "text-slate-500")}>Umbral</label>
+                                  <input type="number" value={rule.threshold ?? ''} onChange={e => setEmailRules(prev => prev.map((r, i) => i === idx ? { ...r, threshold: e.target.value } : r))} className={inputCls} />
+                                </div>
+                              )}
+                              <div>
+                                <label className={cn("block text-xs font-medium mb-1", dm ? "text-slate-400" : "text-slate-500")}>Email destino</label>
+                                <input type="email" value={rule.notify_email || ''} onChange={e => setEmailRules(prev => prev.map((r, i) => i === idx ? { ...r, notify_email: e.target.value } : r))} placeholder="admin@empresa.com" className={inputCls} />
+                              </div>
+                            </div>
+                          </div>
+                          <div className="cursor-pointer mt-1" onClick={() => setEmailRules(prev => prev.map((r, i) => i === idx ? { ...r, active: !r.active } : r))}>
+                            <div className={cn("w-10 h-5 rounded-full relative transition-colors", rule.active ? "bg-emerald-500" : dm ? "bg-slate-700" : "bg-slate-300")}>
+                              <div className={cn("absolute top-0.5 w-4 h-4 rounded-full bg-white shadow-sm transition-transform", rule.active ? "translate-x-5 left-0.5" : "left-0.5")} />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    {emailRules.length > 0 && (
+                      <button onClick={async () => { await api.adminUpdateEmailRules(emailRules); }} className={cn("px-5 py-2 text-white text-sm font-medium rounded-lg flex items-center gap-2", T.btn)}>
+                        <Check className="w-4 h-4" /> Guardar reglas
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* ── Log tab ── */}
+                {emailTab === 'log' && !emailTabLoading && (
+                  <div className={cn("rounded-xl border overflow-hidden", dm ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200 shadow-sm")}>
+                    {emailLog.length === 0 ? (
+                      <div className="p-12 text-center text-slate-400">No hay emails registrados.</div>
+                    ) : (
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className={cn("border-b text-xs font-medium", dm ? "border-slate-800 text-slate-400 bg-slate-800/40" : "border-slate-100 text-slate-500 bg-slate-50")}>
+                            <th className="text-left px-4 py-3">Destinatario</th>
+                            <th className="text-left px-4 py-3">Asunto</th>
+                            <th className="text-left px-4 py-3">Plantilla</th>
+                            <th className="text-left px-4 py-3">Estado</th>
+                            <th className="text-left px-4 py-3">Fecha</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {emailLog.map((row: any) => (
+                            <tr key={row.id} className={cn("border-b", dm ? "border-slate-800 hover:bg-slate-800/40" : "border-slate-100 hover:bg-slate-50")}>
+                              <td className={cn("px-4 py-3 text-xs", dm ? "text-slate-300" : "text-slate-700")}>{row.to_email}</td>
+                              <td className={cn("px-4 py-3 text-xs max-w-xs truncate", dm ? "text-slate-300" : "text-slate-700")}>{row.subject}</td>
+                              <td className={cn("px-4 py-3 text-xs", dm ? "text-slate-400" : "text-slate-500")}>{row.template_key || '—'}</td>
+                              <td className="px-4 py-3">
+                                <span className={cn("text-xs px-2 py-0.5 rounded-full font-medium", row.status === 'sent' ? "bg-emerald-400/10 text-emerald-400" : "bg-rose-400/10 text-rose-400")}>{row.status}</span>
+                              </td>
+                              <td className={cn("px-4 py-3 text-xs", dm ? "text-slate-400" : "text-slate-500")}>{row.created_at?.split('T')[0]}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+
               </div>
             )}
 

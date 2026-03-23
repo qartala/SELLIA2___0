@@ -115,6 +115,64 @@ router.post('/', (req: AuthRequest, res: Response) => {
   }
 });
 
+// GET /api/leads/unread-count — leads con mensajes nuevos sin respuesta del agente
+router.get('/unread-count', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const effectiveUserId = getEffectiveUserId(req);
+    // Count leads where the latest message is from 'user' (no agent reply yet)
+    const result = db.prepare(`
+      SELECT COUNT(DISTINCT l.id) as count
+      FROM leads l
+      INNER JOIN messages m ON m.lead_id = l.id
+      WHERE l.user_id = ?
+        AND m.role = 'user'
+        AND m.created_at > COALESCE(
+          (SELECT MAX(m2.created_at) FROM messages m2
+           WHERE m2.lead_id = l.id AND m2.role IN ('assistant','system')),
+          '1970-01-01'
+        )
+    `).get(effectiveUserId) as any;
+    res.json({ count: result?.count || 0 });
+  } catch (error: any) {
+    console.error('Unread count error:', error);
+    res.status(500).json({ error: 'Error interno' });
+  }
+});
+
+// GET /api/leads/pipeline — leads grouped by status
+router.get('/pipeline', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const effectiveUserId = getEffectiveUserId(req);
+    const statuses = ['Nuevo', 'Contactado', 'Calificado', 'En Negociación', 'Cerrado Ganado', 'Cerrado Perdido'];
+    const result: Record<string, any[]> = {};
+
+    for (const status of statuses) {
+      const leads = db.prepare(`
+        SELECT l.*, GROUP_CONCAT(t.name) as tag_names
+        FROM leads l
+        LEFT JOIN lead_tags lt ON lt.lead_id = l.id
+        LEFT JOIN tags t ON t.id = lt.tag_id
+        WHERE l.user_id = ? AND l.status = ?
+        GROUP BY l.id
+        ORDER BY l.created_at DESC
+      `).all(effectiveUserId, status) as any[];
+
+      result[status] = leads.map(l => ({
+        ...l,
+        tags: l.tag_names ? l.tag_names.split(',') : [],
+        humanMode: !!l.human_mode,
+      }));
+    }
+
+    res.json({ columns: result });
+  } catch (error: any) {
+    console.error('Pipeline error:', error);
+    res.status(500).json({ error: 'Error al obtener pipeline' });
+  }
+});
+
 // GET /api/leads/:id
 router.get('/:id', (req: AuthRequest, res: Response) => {
   try {
@@ -163,6 +221,7 @@ router.put('/:id', (req: AuthRequest, res: Response) => {
 
     const { name, company, channel, status, score, human_mode, humanMode, email, tags } = req.body;
     const hm = human_mode !== undefined ? (human_mode ? 1 : 0) : (humanMode !== undefined ? (humanMode ? 1 : 0) : undefined);
+    const oldLead = lead as any;
 
     db.prepare(`
       UPDATE leads SET
@@ -175,6 +234,15 @@ router.put('/:id', (req: AuthRequest, res: Response) => {
         email = COALESCE(?, email)
       WHERE id = ?
     `).run(name, company, channel, status, score, hm, email !== undefined ? email : null, req.params.id);
+
+    // Log status change to history if status was explicitly changed
+    if (status && status !== oldLead.status) {
+      try {
+        db.prepare(
+          'INSERT INTO lead_status_history (lead_id, old_status, new_status, changed_by) VALUES (?, ?, ?, ?)'
+        ).run(Number(req.params.id), oldLead.status, status, 'human');
+      } catch (_) {}
+    }
 
     // Update tags if provided
     if (tags && Array.isArray(tags)) {
@@ -206,7 +274,44 @@ router.delete('/:id', (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/leads/:id/messages
-router.post('/:id/messages', (req: AuthRequest, res: Response) => {
+router.post('/:id/messages', async (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const effectiveUserId = getEffectiveUserId(req);
+    const lead = db.prepare('SELECT * FROM leads WHERE id = ? AND user_id = ?').get(req.params.id, effectiveUserId) as any;
+    if (!lead) {
+      res.status(404).json({ error: 'Lead no encontrado' });
+      return;
+    }
+
+    const { content, type, media_url } = req.body;
+    const result = db.prepare(
+      'INSERT INTO messages (lead_id, role, content, type, media_url, source) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(req.params.id, 'assistant', content, type || 'text', media_url || null, 'human');
+    const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(result.lastInsertRowid);
+
+    // If the lead has a WhatsApp phone number, send via WhatsApp API
+    if (lead.phone_number || lead.phone) {
+      const waConfig = db.prepare('SELECT * FROM whatsapp_configs WHERE user_id = ? AND enabled = 1').get(effectiveUserId) as any;
+      if (waConfig?.access_token && waConfig?.phone_number_id) {
+        const phone = lead.phone_number || lead.phone;
+        fetch(`https://graph.facebook.com/v21.0/${waConfig.phone_number_id}/messages`, {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${waConfig.access_token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messaging_product: 'whatsapp', to: phone, type: 'text', text: { body: content } }),
+        }).catch(e => console.error('[Leads] Error enviando WA manual:', e.message));
+      }
+    }
+
+    res.status(201).json(msg);
+  } catch (error: any) {
+    console.error('Add message error:', error);
+    res.status(500).json({ error: 'Error interno' });
+  }
+});
+
+// PATCH /api/leads/:id/human-mode
+router.patch('/:id/human-mode', (req: AuthRequest, res: Response) => {
   try {
     const db = getDb();
     const effectiveUserId = getEffectiveUserId(req);
@@ -215,13 +320,25 @@ router.post('/:id/messages', (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'Lead no encontrado' });
       return;
     }
-
-    const { role, content, source } = req.body;
-    const result = db.prepare('INSERT INTO messages (lead_id, role, content, source) VALUES (?, ?, ?, ?)').run(req.params.id, role, content, source || 'bot');
-    const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(result.lastInsertRowid);
-    res.status(201).json(msg);
+    const { humanMode } = req.body;
+    db.prepare('UPDATE leads SET human_mode = ? WHERE id = ?').run(humanMode ? 1 : 0, req.params.id);
+    res.json({ success: true, humanMode: !!humanMode });
   } catch (error: any) {
-    console.error('Add message error:', error);
+    console.error('Toggle human mode error:', error);
+    res.status(500).json({ error: 'Error al cambiar modo humano' });
+  }
+});
+
+// GET /api/leads/:id/status-history
+router.get('/:id/status-history', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const history = db.prepare(
+      'SELECT * FROM lead_status_history WHERE lead_id = ? ORDER BY created_at DESC LIMIT 10'
+    ).all(req.params.id);
+    res.json(history);
+  } catch (error: any) {
+    console.error('Status history error:', error);
     res.status(500).json({ error: 'Error interno' });
   }
 });

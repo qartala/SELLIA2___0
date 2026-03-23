@@ -4,6 +4,8 @@ import { getDb } from '../db.js';
 import { AuthRequest } from '../types.js';
 import { authMiddleware } from '../auth.js';
 import { sendEmail, bookingEmailHtml, saleEmailHtml, newLeadEmailHtml } from '../lib/email.js';
+import { transcribeMetaAudio } from '../lib/whisper.js';
+import { updateLeadStatus } from '../lib/leadUtils.js';
 
 const router = Router();
 
@@ -486,9 +488,35 @@ router.post('/webhooks/whatsapp', async (req: Request, res: Response) => {
         const userId: number = config.user_id;
 
         for (const msg of value?.messages || []) {
-          if (msg.type !== 'text') continue;
+          const isText = msg.type === 'text';
+          const isAudio = msg.type === 'audio' || msg.type === 'voice';
+          if (!isText && !isAudio) continue;
+
           const fromPhone: string = msg.from;
-          const messageText: string = msg.text?.body || '';
+          let messageText = '';
+          let messageType: 'text' | 'audio' = 'text';
+          let mediaUrl: string | undefined;
+
+          if (isAudio) {
+            const mediaId: string = msg.audio?.id || msg.voice?.id || '';
+            if (mediaId) {
+              console.log(`[WhatsApp] 🎤 Audio recibido de ${fromPhone}, transcribiendo...`);
+              const transcription = await transcribeMetaAudio(mediaId, config.access_token, 'v21.0');
+              if (transcription) {
+                messageText = transcription;
+                messageType = 'audio';
+                mediaUrl = `https://graph.facebook.com/v21.0/${mediaId}`;
+                console.log(`[WhatsApp] 🎤 Transcripción: "${transcription.substring(0, 80)}..."`);
+              } else {
+                console.warn(`[WhatsApp] No se pudo transcribir el audio de ${fromPhone}`);
+                continue;
+              }
+            } else {
+              continue;
+            }
+          } else {
+            messageText = msg.text?.body || '';
+          }
 
           console.log(`[WhatsApp] ← ${fromPhone}: ${messageText} (user ${userId})`);
 
@@ -521,7 +549,9 @@ router.post('/webhooks/whatsapp', async (req: Request, res: Response) => {
           }
 
           // Save incoming message
-          db.prepare('INSERT INTO messages (lead_id, role, content) VALUES (?, ?, ?)').run(lead.id, 'user', messageText);
+          db.prepare('INSERT INTO messages (lead_id, role, content, type, media_url) VALUES (?, ?, ?, ?, ?)').run(
+            lead.id, 'user', messageText, messageType, mediaUrl || null
+          );
 
           // Skip AI if human_mode
           if (lead.human_mode) {
@@ -584,9 +614,9 @@ router.post('/webhooks/whatsapp', async (req: Request, res: Response) => {
           if (bookingData && (!newStatus || newStatus === 'Nuevo' || newStatus === 'Calificado')) {
             newStatus = 'En Negociación';
           }
-          // Update lead status
+          // Update lead status + score + history
           if (newStatus && newStatus !== 'Nuevo') {
-            db.prepare('UPDATE leads SET status = ? WHERE id = ?').run(newStatus, lead.id);
+            updateLeadStatus(db, lead.id, newStatus, 'ai');
           }
 
           // Fetch admin notification prefs once for this user
@@ -610,7 +640,7 @@ router.post('/webhooks/whatsapp', async (req: Request, res: Response) => {
 
           // Handle sale detected
           if (saleDetected) {
-            db.prepare("UPDATE leads SET status = 'Cerrado Ganado', score = 100 WHERE id = ?").run(lead.id);
+            updateLeadStatus(db, lead.id, 'Cerrado Ganado', 'ai');
             db.prepare('INSERT INTO notifications (user_id, type, title, message) VALUES (?, ?, ?, ?)').run(
               userId, 'success', '🎉 ¡Venta Cerrada por WhatsApp!',
               `El agente IA cerró una venta con ${lead.name} (WhatsApp +${fromPhone}).`

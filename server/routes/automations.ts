@@ -22,7 +22,7 @@ async function executeFlowNodes(
   nodes: any[],
   edges: any[],
   currentNodeId: string,
-  context: { userId: number; leadId?: number; knowledgeBase: string; log: string[]; visited: Set<string> }
+  context: { userId: number; leadId?: number; automationId?: number; knowledgeBase: string; log: string[]; visited: Set<string> }
 ): Promise<void> {
   if (context.visited.has(currentNodeId)) return;
   context.visited.add(currentNodeId);
@@ -110,9 +110,122 @@ async function executeFlowNodes(
 
   } else if (node.type === 'integration') {
     context.log.push(`🔗 Integración activada: "${label}" — webhook disparado`);
+
+  } else if (node.type === 'delay') {
+    const duration = node.data?.config?.duration || 30;
+    const unit = node.data?.config?.unit || 'minutos';
+    context.log.push(`⏱ Delay registrado: "${label}" — esperar ${duration} ${unit}`);
+    // Save pending step to DB to resume after delay
+    const resumeMs = unit === 'segundos' ? duration * 1000
+      : unit === 'horas' ? duration * 3600000
+      : duration * 60000; // minutos by default
+    const resumeAt = new Date(Date.now() + resumeMs).toISOString();
+    const outEdgesDelay = edges.filter((e: any) => e.source === currentNodeId);
+    if (outEdgesDelay.length > 0) {
+      const remainingFlow = { nodes, edges, nextNodeId: outEdgesDelay[0].target };
+      db.prepare(
+        'INSERT INTO pending_flow_steps (automation_id, lead_id, node_id, resume_at, flow_data) VALUES (?, ?, ?, ?, ?)'
+      ).run(context.automationId || 0, context.leadId || null, currentNodeId, resumeAt, JSON.stringify(remainingFlow));
+      context.log.push(`   ↳ Reanudará en ${resumeAt}`);
+    }
+    return; // Stop execution here; will resume via scheduler
+
+  } else if (node.type === 'ifelse') {
+    context.log.push(`🔵 If/Else evaluado: "${label}"`);
+    let conditionResult = false;
+    if (context.leadId) {
+      const lead = db.prepare('SELECT score, status, channel FROM leads WHERE id = ?').get(context.leadId) as any;
+      const conditionExpr: string = node.data?.config?.condition || 'score > 70';
+      // Safe evaluator — only allows simple comparisons like "score > 70", "status == 'Calificado'"
+      const safeMatch = conditionExpr.match(/^(score|status|channel)\s*(>|<|>=|<=|==|!=)\s*(.+)$/);
+      if (safeMatch && lead) {
+        const [, field, op, rawVal] = safeMatch;
+        const fieldVal = lead[field];
+        const compVal = rawVal.trim().replace(/^['"]|['"]$/g, '');
+        const numVal = parseFloat(compVal);
+        const isNum = !isNaN(numVal);
+        if (op === '>') conditionResult = isNum ? fieldVal > numVal : fieldVal > compVal;
+        else if (op === '<') conditionResult = isNum ? fieldVal < numVal : fieldVal < compVal;
+        else if (op === '>=') conditionResult = isNum ? fieldVal >= numVal : fieldVal >= compVal;
+        else if (op === '<=') conditionResult = isNum ? fieldVal <= numVal : fieldVal <= compVal;
+        else if (op === '==') conditionResult = String(fieldVal) === compVal;
+        else if (op === '!=') conditionResult = String(fieldVal) !== compVal;
+        context.log.push(`   ↳ ${field}=${fieldVal} ${op} ${compVal} → ${conditionResult ? 'TRUE' : 'FALSE'}`);
+      } else {
+        context.log.push(`   ↳ Expresión no reconocida — resultado: FALSE`);
+      }
+    } else {
+      context.log.push(`   ↳ Sin lead activo → resultado: FALSE`);
+    }
+    const ifElseOutEdges = edges.filter((e: any) => e.source === currentNodeId);
+    const matchEdge = ifElseOutEdges.find((e: any) =>
+      conditionResult ? e.sourceHandle === 'true' || !e.sourceHandle : e.sourceHandle === 'false'
+    );
+    if (matchEdge) await executeFlowNodes(nodes, edges, matchEdge.target, context);
+    return;
+
+  } else if (node.type === 'abtest') {
+    const splitA = node.data?.config?.splitA ?? 50;
+    const rand = Math.random() * 100;
+    const branch = rand < splitA ? 'a' : 'b';
+    context.log.push(`🧪 A/B Test: "${label}" — rama seleccionada: ${branch.toUpperCase()} (${rand.toFixed(1)}% < ${splitA}% → ${branch === 'a'})`);
+    const abOutEdges = edges.filter((e: any) => e.source === currentNodeId);
+    const abEdge = abOutEdges.find((e: any) => e.sourceHandle === branch) || abOutEdges[0];
+    if (abEdge) await executeFlowNodes(nodes, edges, abEdge.target, context);
+    return;
+
+  } else if (node.type === 'assign') {
+    const agentName = node.data?.config?.agentName || 'Agente disponible';
+    context.log.push(`👤 Asignar Agente: "${label}" — asignando a "${agentName}"`);
+    if (context.leadId) {
+      db.prepare('UPDATE leads SET human_mode = 1 WHERE id = ?').run(context.leadId);
+      db.prepare('INSERT INTO messages (lead_id, role, content) VALUES (?, ?, ?)').run(
+        context.leadId, 'system', `Lead asignado a agente humano: ${agentName}`
+      );
+      context.log.push(`   ↳ Lead #${context.leadId} puesto en modo humano`);
+    }
+
+  } else if (node.type === 'webhookcall') {
+    const url = node.data?.config?.url || '';
+    const method = (node.data?.config?.method || 'POST').toUpperCase();
+    context.log.push(`🌐 Webhook Externo: "${label}" — ${method} ${url}`);
+    if (url && url !== 'https://...') {
+      try {
+        let lead: any = null;
+        if (context.leadId) lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(context.leadId);
+        const payload = lead ? { leadId: lead.id, name: lead.name, phone: lead.phone, score: lead.score, status: lead.status } : {};
+        const response = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: method !== 'GET' ? JSON.stringify(payload) : undefined,
+        });
+        context.log.push(`   ↳ Respuesta: HTTP ${response.status}`);
+      } catch (fetchErr: any) {
+        context.log.push(`   ↳ ⚠️ Error al llamar webhook: ${fetchErr.message}`);
+      }
+    } else {
+      context.log.push(`   ↳ URL no configurada — omitido`);
+    }
+
+  } else if (node.type === 'updatelead') {
+    const field = node.data?.config?.field || 'status';
+    const value = node.data?.config?.value || '';
+    context.log.push(`✏️ Actualizar Lead: "${label}" — ${field} → "${value}"`);
+    if (context.leadId && value) {
+      const allowedFields = ['status', 'score', 'channel', 'name', 'phone', 'email', 'company'];
+      if (allowedFields.includes(field)) {
+        db.prepare(`UPDATE leads SET ${field} = ? WHERE id = ?`).run(
+          field === 'score' ? parseInt(value) || 0 : value,
+          context.leadId
+        );
+        context.log.push(`   ↳ Lead #${context.leadId} actualizado`);
+      } else {
+        context.log.push(`   ↳ ⚠️ Campo no permitido: "${field}"`);
+      }
+    }
   }
 
-  // Follow outgoing edges (general case — skip for condition which returns early)
+  // Follow outgoing edges (general case — skip for nodes that return early)
   const outEdges = edges.filter((e: any) => e.source === currentNodeId);
   for (const edge of outEdges) {
     await executeFlowNodes(nodes, edges, edge.target, context);
@@ -225,6 +338,7 @@ router.post('/:id/run', async (req: AuthRequest, res: Response) => {
         await executeFlowNodes(flowData.nodes, flowData.edges, triggerNode.id, {
           userId: req.userId!,
           leadId,
+          automationId: Number(req.params.id),
           knowledgeBase,
           log: executionLog,
           visited: new Set(),

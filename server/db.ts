@@ -299,6 +299,57 @@ function runMigrations(db: Database.Database) {
   // Lead email field migration
   try { db.exec('ALTER TABLE leads ADD COLUMN email TEXT'); } catch (_) {}
 
+  // Messages: type, read, media_url for multi-media inbox (Mejora 1)
+  try { db.exec("ALTER TABLE messages ADD COLUMN type TEXT NOT NULL DEFAULT 'text'"); } catch (_) {}
+  try { db.exec("ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0"); } catch (_) {}
+  try { db.exec("ALTER TABLE messages ADD COLUMN media_url TEXT"); } catch (_) {}
+
+  // Webchat widget channel (Mejora 3)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS webchat_configs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE,
+      token TEXT NOT NULL UNIQUE,
+      widget_name TEXT NOT NULL DEFAULT 'Asistente',
+      widget_color TEXT NOT NULL DEFAULT '#6366f1',
+      widget_avatar TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+  try { db.exec('ALTER TABLE leads ADD COLUMN webchat_session_id TEXT'); } catch (_) {}
+
+  // Pending flow steps for Delay nodes (Mejora 4)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pending_flow_steps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      automation_id INTEGER NOT NULL,
+      lead_id INTEGER,
+      node_id TEXT NOT NULL,
+      resume_at TEXT NOT NULL,
+      flow_data TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (automation_id) REFERENCES automations(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_pending_flow_steps_resume ON pending_flow_steps(resume_at);
+  `);
+
+  // Instagram DM channel (Mejora 2)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS instagram_configs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE,
+      business_account_id TEXT NOT NULL,
+      access_token TEXT NOT NULL,
+      verify_token TEXT NOT NULL DEFAULT 'sellia_ig_verify',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+  try { db.exec('ALTER TABLE leads ADD COLUMN instagram_sender_id TEXT'); } catch (_) {}
+
   // Collection AI prompt per user (stored in knowledge_base for simplicity)
   try { db.exec("ALTER TABLE knowledge_base ADD COLUMN collection_prompt TEXT NOT NULL DEFAULT ''"); } catch (_) {}
 
@@ -359,6 +410,177 @@ function runMigrations(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_payment_installments_plan ON payment_installments(plan_id);
     CREATE INDEX IF NOT EXISTS idx_collection_messages_installment ON collection_messages_sent(installment_id);
   `);
+
+  // Onboarding tracking (default 1 = no necesita onboarding, ya configurado por admin)
+  try { db.exec("ALTER TABLE users ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 1"); } catch (_) {}
+
+  // Multi-canal en leads
+  try { db.exec("ALTER TABLE leads ADD COLUMN instagram_sender_id TEXT"); } catch (_) {}
+  try { db.exec("ALTER TABLE leads ADD COLUMN webchat_session_id TEXT"); } catch (_) {}
+  try { db.exec("ALTER TABLE leads ADD COLUMN phone_number TEXT"); } catch (_) {}
+
+  // Tipo, media y duración en mensajes
+  try { db.exec("ALTER TABLE messages ADD COLUMN type TEXT NOT NULL DEFAULT 'text'"); } catch (_) {}
+  try { db.exec("ALTER TABLE messages ADD COLUMN media_url TEXT"); } catch (_) {}
+  try { db.exec("ALTER TABLE messages ADD COLUMN duration_seconds INTEGER"); } catch (_) {}
+  try { db.exec("ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0"); } catch (_) {}
+
+  // Instagram config por cliente
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS instagram_configs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE,
+      business_account_id TEXT NOT NULL DEFAULT '',
+      access_token TEXT NOT NULL DEFAULT '',
+      verify_token TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+
+  // Webchat config por cliente
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS webchat_configs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE,
+      widget_token TEXT NOT NULL,
+      agent_name TEXT NOT NULL DEFAULT 'Asistente',
+      primary_color TEXT NOT NULL DEFAULT '#6366f1',
+      welcome_message TEXT NOT NULL DEFAULT '¡Hola! ¿En qué puedo ayudarte?',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+
+  // Historial de cambios de estado de leads
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS lead_status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lead_id INTEGER NOT NULL,
+      old_status TEXT,
+      new_status TEXT NOT NULL,
+      changed_by TEXT NOT NULL DEFAULT 'ai',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE
+    );
+  `);
+
+  // Pasos de flujo pendientes (Delay nodes)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pending_flow_steps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      automation_id INTEGER NOT NULL,
+      lead_id INTEGER,
+      node_id TEXT NOT NULL,
+      resume_at TEXT NOT NULL,
+      flow_data TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (automation_id) REFERENCES automations(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_pending_flow_steps_resume ON pending_flow_steps(resume_at);
+  `);
+
+  // ── Billing / Cobranza ───────────────────────────────────────────────────
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS billing (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE,
+      plan TEXT NOT NULL DEFAULT 'Básico',
+      price_monthly REAL NOT NULL DEFAULT 49,
+      billing_status TEXT NOT NULL DEFAULT 'active',
+      billing_cycle_start TEXT NOT NULL DEFAULT (datetime('now')),
+      next_billing_date TEXT NOT NULL DEFAULT (datetime('now', '+30 days')),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+
+  // ── Email / SMTP ─────────────────────────────────────────────────────────
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS smtp_config (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host TEXT NOT NULL DEFAULT '',
+      port INTEGER NOT NULL DEFAULT 587,
+      user TEXT NOT NULL DEFAULT '',
+      password TEXT NOT NULL DEFAULT '',
+      from_email TEXT NOT NULL DEFAULT '',
+      from_name TEXT NOT NULL DEFAULT 'Sellia',
+      use_tls INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS email_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body_html TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      threshold INTEGER,
+      notify_email TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS email_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      to_email TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      template_key TEXT,
+      status TEXT NOT NULL DEFAULT 'sent',
+      error_message TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // ── KB Versions ──────────────────────────────────────────────────────────
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS kb_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      agent_name TEXT NOT NULL DEFAULT 'Agente IA',
+      saved_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
+
+  // ── Safe ALTER TABLE migrations ──────────────────────────────────────────
+  try { db.exec("ALTER TABLE users ADD COLUMN last_login TEXT"); } catch (_) {}
+
+  // Seed default email templates if missing
+  const tmplCount = (db.prepare('SELECT COUNT(*) as c FROM email_templates').get() as any).c;
+  if (tmplCount === 0) {
+    const tStmt = db.prepare('INSERT OR IGNORE INTO email_templates (key,name,subject,body_html) VALUES (?,?,?,?)');
+    tStmt.run('welcome', 'Bienvenida', 'Bienvenido a Sellia, {{nombre_cliente}}',
+      '<h2>Bienvenido, {{nombre_cliente}}</h2><p>Tu cuenta en Sellia está lista. Plan: <b>{{plan}}</b>.</p>');
+    tStmt.run('payment_reminder', 'Recordatorio de pago', 'Recordatorio: tu plan {{plan}} vence pronto',
+      '<p>Hola {{nombre_cliente}}, tu suscripción al plan <b>{{plan}}</b> (${{precio}}/mes) vence el <b>{{fecha_vencimiento}}</b>.</p>');
+    tStmt.run('suspension', 'Cuenta suspendida', 'Tu cuenta en Sellia ha sido suspendida',
+      '<p>Hola {{nombre_cliente}}, tu cuenta ha sido suspendida por falta de pago. Contáctanos para reactivarla.</p>');
+    tStmt.run('reactivation', 'Cuenta reactivada', '¡Tu cuenta en Sellia está activa nuevamente!',
+      '<p>Hola {{nombre_cliente}}, tu cuenta ha sido reactivada. Bienvenido de vuelta al plan <b>{{plan}}</b>.</p>');
+  }
+
+  // Seed default notification rules if missing
+  const ruleCount = (db.prepare('SELECT COUNT(*) as c FROM notification_rules').get() as any).c;
+  if (ruleCount === 0) {
+    const rStmt = db.prepare('INSERT OR IGNORE INTO notification_rules (key,label,active,threshold,notify_email) VALUES (?,?,?,?,?)');
+    rStmt.run('inactive_lead', 'Lead sin respuesta (horas)', 1, 24, '');
+    rStmt.run('high_lead_volume', 'Supera X leads en un día', 1, 50, '');
+    rStmt.run('openai_error', 'Error de API key de OpenAI', 1, null, '');
+    rStmt.run('new_client', 'Nuevo cliente registrado', 1, null, '');
+    rStmt.run('daily_summary', 'Resumen diario por email', 0, 8, '');
+  }
 
   seedSuperAdmin(db);
 }

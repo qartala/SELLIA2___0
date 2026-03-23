@@ -22,6 +22,7 @@ import {
   X,
   CalendarDays,
   DollarSign,
+  Kanban,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getNotifications, loadNotifications, markAllAsRead, type Notification } from "@/lib/notifications";
@@ -30,6 +31,7 @@ import logoUrl from '../assets/logo.png';
 const navigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard, featureFlag: "has_dashboard" },
   { name: "Leads", href: "/chats", icon: MessageSquare, featureFlag: "has_chats" },
+  { name: "Pipeline", href: "/pipeline", icon: Kanban, featureFlag: "has_chats" },
   { name: "Automatizaciones", href: "/flows", icon: Workflow, featureFlag: "has_flows" },
   { name: "Calendario", href: "/calendar", icon: CalendarDays, featureFlag: "has_chats" },
   { name: "Cobranza", href: "/collections", icon: DollarSign, featureFlag: "has_chats" },
@@ -135,6 +137,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem("theme") === "dark");
   const [upgradeModal, setUpgradeModal] = useState<string | null>(null); // featureFlag of locked module
+  const [unreadLeads, setUnreadLeads] = useState(0);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
@@ -163,6 +166,20 @@ export function Layout({ children }: { children: React.ReactNode }) {
       document.documentElement.classList.remove("dark");
     }
   }, [darkMode]);
+
+  useEffect(() => {
+    const token = localStorage.getItem('sellia_token');
+    if (!token) return;
+    const fetchUnread = () => {
+      fetch('/api/leads/unread-count', { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.ok ? r.json() : { count: 0 })
+        .then(d => setUnreadLeads(d.count || 0))
+        .catch(() => {});
+    };
+    fetchUnread();
+    const interval = setInterval(fetchUnread, 10000);
+    return () => clearInterval(interval);
+  }, []);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
   const handleLogout = () => { logout(); navigate('/login'); };
@@ -234,7 +251,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <item.icon className={cn("w-5 h-5 shrink-0", isActive ? (dm ? "text-indigo-300" : "text-indigo-700") : (dm ? "text-slate-500" : "text-slate-400"))} />
-                {item.name}
+                <span className="flex-1">{item.name}</span>
+                {item.name === 'Leads' && unreadLeads > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                    {unreadLeads > 99 ? '99+' : unreadLeads}
+                  </span>
+                )}
               </Link>
             );
           })}

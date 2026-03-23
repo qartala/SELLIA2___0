@@ -3,6 +3,9 @@ import OpenAI from 'openai';
 import { getDb, seedIntegrations } from '../db.js';
 import { hashPassword } from '../auth.js';
 import { AuthRequest } from '../types.js';
+import { sendEmail, renderTemplate } from '../lib/mailer.js';
+
+const PLAN_PRICES: Record<string, number> = { 'Básico': 49, 'Pro': 99, 'Enterprise': 199 };
 
 function getOpenAI(): OpenAI {
   const db = getDb();
@@ -38,9 +41,46 @@ router.get('/stats', (req: AuthRequest, res: Response) => {
       WHERE u.role != 'superadmin' AND f.is_active = 1
     `).get() as any).c;
     const totalLeads = (db.prepare("SELECT COUNT(*) as c FROM leads").get() as any).c;
-    const totalRevenue = (db.prepare("SELECT COALESCE(SUM(revenue),0) as r FROM campaigns").get() as any).r;
 
-    res.json({ totalUsers, activeUsers, totalLeads, totalRevenue });
+    // Revenue / MRR estimado según plan
+    const PLAN_PRICES_MONTHLY: Record<string, number> = { 'Básico': 49, 'Pro': 99, 'Enterprise': 199 };
+    const planRows = db.prepare(`
+      SELECT COALESCE(f.plan,'Básico') as plan, COUNT(*) as cnt
+      FROM users u LEFT JOIN user_features f ON f.user_id = u.id
+      WHERE u.role NOT IN ('superadmin','subadmin')
+        AND COALESCE(f.is_active, 1) = 1
+      GROUP BY f.plan
+    `).all() as any[];
+    const mrr = planRows.reduce((sum: number, row: any) => sum + (PLAN_PRICES_MONTHLY[row.plan] || 49) * row.cnt, 0);
+    const totalRevenue = mrr; // current MRR as reported revenue
+
+    // Usuarios nuevos este mes
+    const newUsersThisMonth = (db.prepare(`
+      SELECT COUNT(*) as c FROM users
+      WHERE role NOT IN ('superadmin','subadmin')
+        AND strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now')
+    `).get() as any).c;
+
+    // Leads de esta semana
+    const leadsThisWeek = (db.prepare(`
+      SELECT COUNT(*) as c FROM leads
+      WHERE created_at >= datetime('now', '-7 days')
+    `).get() as any).c;
+
+    // Top 5 clientes por leads
+    const topClients = db.prepare(`
+      SELECT u.id, u.name, u.company, COUNT(l.id) as leads_count
+      FROM users u LEFT JOIN leads l ON l.user_id = u.id
+      WHERE u.role NOT IN ('superadmin','subadmin')
+      GROUP BY u.id ORDER BY leads_count DESC LIMIT 5
+    `).all();
+
+    // Total messages across all leads
+    const totalMessages = (db.prepare('SELECT COUNT(*) as c FROM messages').get() as any).c;
+    const avgLeadsPerClient = totalUsers > 0 ? Math.round((totalLeads / totalUsers) * 10) / 10 : 0;
+    const churnRate = 0; // placeholder — no cancellation tracking yet
+
+    res.json({ totalUsers, activeUsers, totalLeads, totalRevenue, mrr, newUsersThisMonth, leadsThisWeek, topClients, totalMessages, avgLeadsPerClient, churnRate });
   } catch (error: any) {
     res.status(500).json({ error: 'Error interno: ' + error.message });
   }
@@ -53,6 +93,7 @@ router.get('/users', (req: AuthRequest, res: Response) => {
     const users = db.prepare(`
       SELECT
         u.id, u.email, u.name, u.company, u.role, u.created_at,
+        u.last_login,
         COALESCE(f.has_dashboard, 1) as has_dashboard,
         COALESCE(f.has_chats, 1) as has_chats,
         COALESCE(f.has_flows, 1) as has_flows,
@@ -62,7 +103,10 @@ router.get('/users', (req: AuthRequest, res: Response) => {
         COALESCE(f.plan, 'Básico') as plan,
         COALESCE(f.is_active, 1) as is_active,
         (SELECT COUNT(*) FROM leads WHERE user_id = u.id) as leads_count,
-        (SELECT COUNT(*) FROM automations WHERE user_id = u.id) as automations_count
+        (SELECT COUNT(*) FROM automations WHERE user_id = u.id) as automations_count,
+        (SELECT COUNT(*) FROM messages m JOIN leads l ON l.id = m.lead_id WHERE l.user_id = u.id) as messages_count,
+        (SELECT MAX(created_at) FROM leads WHERE user_id = u.id) as last_lead_at,
+        (SELECT COUNT(*) FROM whatsapp_configs WHERE user_id = u.id AND enabled = 1) as wa_configured
       FROM users u
       LEFT JOIN user_features f ON f.user_id = u.id
       WHERE u.role != 'superadmin'
@@ -110,11 +154,28 @@ router.post('/users', (req: AuthRequest, res: Response) => {
       userId, name || 'Admin', email, 'Admin', 'Activo'
     );
 
+    // Create billing record
+    const price = PLAN_PRICES[plan] ?? 49;
+    db.prepare(`
+      INSERT OR IGNORE INTO billing (user_id, plan, price_monthly, billing_status)
+      VALUES (?, ?, ?, 'active')
+    `).run(userId, plan, price);
+
     const user = db.prepare(`
       SELECT u.id, u.email, u.name, u.company, u.role, u.created_at,
         f.has_dashboard, f.has_chats, f.has_flows, f.has_ads, f.has_integrations, f.has_settings, f.plan, f.is_active
       FROM users u JOIN user_features f ON f.user_id = u.id WHERE u.id = ?
     `).get(userId);
+
+    // Send welcome email (non-blocking)
+    if (email) {
+      const tpl = renderTemplate('welcome', {
+        nombre_cliente: name || company || 'Cliente',
+        plan,
+        precio: String(price),
+      });
+      if (tpl) sendEmail({ to: email, ...tpl, templateKey: 'welcome' }).catch(() => {});
+    }
 
     res.status(201).json(user);
   } catch (error: any) {
@@ -149,6 +210,13 @@ router.put('/users/:id', (req: AuthRequest, res: Response) => {
       if (has_settings !== undefined) { sets.push('has_settings = ?'); vals.push(has_settings ? 1 : 0); }
       if (sets.length > 0) {
         db.prepare(`UPDATE user_features SET ${sets.join(', ')} WHERE user_id = ?`).run(...vals, id);
+      }
+      // Sync billing price when plan changes
+      if (plan !== undefined) {
+        const price = PLAN_PRICES[plan] ?? 49;
+        db.prepare(`
+          UPDATE billing SET plan = ?, price_monthly = ? WHERE user_id = ?
+        `).run(plan, price, id);
       }
     } else {
       const planFeatures = getPlanFeatures(plan || 'Básico');
@@ -191,6 +259,51 @@ router.delete('/users/:id', (req: AuthRequest, res: Response) => {
     res.json({ success: true });
   } catch (error: any) {
     res.status(500).json({ error: 'Error interno: ' + error.message });
+  }
+});
+
+// PUT /api/admin/users/:id/password — change client password
+router.put('/users/:id/password', (req: AuthRequest, res: Response) => {
+  try {
+    const { password } = req.body;
+    if (!password || password.length < 6) {
+      res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
+      return;
+    }
+    const db = getDb();
+    const hash = hashPassword(password);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.params.id);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/admin/users/:id/ai-config — per-client AI config
+router.get('/users/:id/ai-config', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const row = db.prepare("SELECT value FROM global_settings WHERE key = ?").get(`ai_config_${req.params.id}`) as any;
+    const config = row?.value ? JSON.parse(row.value) : {};
+    res.json({ model: config.model || 'gpt-4o-mini', autoClassify: config.autoClassify ?? true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// PUT /api/admin/users/:id/ai-config — update per-client AI config
+router.put('/users/:id/ai-config', (req: AuthRequest, res: Response) => {
+  try {
+    const { model, autoClassify } = req.body;
+    const db = getDb();
+    const config = { model: model || 'gpt-4o-mini', autoClassify: autoClassify !== false };
+    db.prepare(`
+      INSERT INTO global_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(`ai_config_${req.params.id}`, JSON.stringify(config));
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
   }
 });
 
@@ -274,12 +387,45 @@ router.put('/users/:id/knowledge', (req: AuthRequest, res: Response) => {
   try {
     const { content, agentName } = req.body;
     const db = getDb();
-    const existing = db.prepare('SELECT id FROM knowledge_base WHERE user_id = ?').get(req.params.id);
+    const existing = db.prepare('SELECT id, content, agent_name FROM knowledge_base WHERE user_id = ?').get(req.params.id) as any;
     if (existing) {
+      // Save version before overwriting (keep last 5)
+      if (existing.content) {
+        db.prepare('INSERT INTO kb_versions (user_id, content, agent_name) VALUES (?, ?, ?)').run(req.params.id, existing.content, existing.agent_name || 'Agente IA');
+        const oldVersions = db.prepare('SELECT id FROM kb_versions WHERE user_id = ? ORDER BY saved_at ASC').all(req.params.id) as any[];
+        if (oldVersions.length > 5) {
+          const toDelete = oldVersions.slice(0, oldVersions.length - 5);
+          for (const v of toDelete) db.prepare('DELETE FROM kb_versions WHERE id = ?').run(v.id);
+        }
+      }
       db.prepare("UPDATE knowledge_base SET content = ?, agent_name = ? WHERE user_id = ?").run(content || '', agentName || 'Agente IA', req.params.id);
     } else {
       db.prepare('INSERT INTO knowledge_base (user_id, content, agent_name) VALUES (?, ?, ?)').run(req.params.id, content || '', agentName || 'Agente IA');
     }
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/admin/users/:id/knowledge/versions
+router.get('/users/:id/knowledge/versions', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const versions = db.prepare('SELECT id, agent_name, saved_at, substr(content,1,100) as preview FROM kb_versions WHERE user_id = ? ORDER BY saved_at DESC').all(req.params.id);
+    res.json(versions);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// POST /api/admin/users/:id/knowledge/restore/:versionId
+router.post('/users/:id/knowledge/restore/:versionId', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const version = db.prepare('SELECT content, agent_name FROM kb_versions WHERE id = ? AND user_id = ?').get(req.params.versionId, req.params.id) as any;
+    if (!version) { res.status(404).json({ error: 'Versión no encontrada' }); return; }
+    db.prepare("UPDATE knowledge_base SET content = ?, agent_name = ? WHERE user_id = ?").run(version.content, version.agent_name, req.params.id);
     res.json({ success: true });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -563,7 +709,9 @@ Devuelve un JSON con estas claves:
 - weaknesses (array of strings): 2-3 problemas o patrones negativos detectados
 - suggestions (array of strings): 3-5 recomendaciones concretas y accionables para mejorar las conversiones
 - kbSuggestions (array of strings): 3-5 fragmentos de texto concretos que se deberían añadir a la base de conocimientos (información faltante detectada en las conversaciones)
-- conversionScore (number 0-100): puntuación del desempeño actual del agente`,
+- conversionScore (number 0-100): puntuación del desempeño actual del agente
+- topObjections (array of strings): las 3-5 objeciones más frecuentes detectadas en las conversaciones (ej: "muy caro", "no tengo tiempo", "ya tengo proveedor")
+- conversionFunnel (object): con claves "nuevo", "calificado", "enNegociacion", "cerradoGanado", "cerradoPerdido" — cada uno con un número que representa el porcentaje de leads en ese estado respecto al total`,
         },
       ],
       temperature: 0.3,
@@ -641,6 +789,28 @@ router.put('/sellia-kb', (req: AuthRequest, res: Response) => {
         .run(req.userId, content || '', agentName || 'Sellia');
     }
     res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/admin/sellia-leads — superadmin's own leads enriched with last message (for pipeline)
+router.get('/sellia-leads', (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+    const leads = db.prepare(`
+      SELECT id, name, company, channel, status, score, created_at, updated_at
+      FROM leads WHERE user_id = ?
+      ORDER BY COALESCE(updated_at, created_at) DESC
+    `).all(req.userId) as any[];
+
+    const leadsWithMessages = leads.map((lead: any) => {
+      const lastMsg = db.prepare(
+        'SELECT role, content, created_at FROM messages WHERE lead_id = ? ORDER BY created_at DESC LIMIT 1'
+      ).get(lead.id) as any;
+      return { ...lead, messages: lastMsg ? [lastMsg] : [] };
+    });
+    res.json(leadsWithMessages);
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -785,6 +955,81 @@ router.get('/users/:id/stats', (req: AuthRequest, res: Response) => {
       totalLeads, closedWon, closedLost, inNegotiation, qualified, newLeads,
       totalMessages, automations, conversionRate, byChannel, recentLeads
     });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/admin/health — platform health status
+router.get('/health', async (_req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+
+    // DB check
+    let dbOk = false;
+    try { db.prepare('SELECT 1').get(); dbOk = true; } catch {}
+
+    // SMTP check
+    let smtpOk = false;
+    const smtpConfig = db.prepare('SELECT host FROM smtp_config LIMIT 1').get() as any;
+    smtpOk = !!(smtpConfig?.host);
+
+    // OpenAI check
+    let openaiOk = false;
+    try {
+      const openai = getOpenAI();
+      await openai.models.list();
+      openaiOk = true;
+    } catch {}
+
+    // WhatsApp check — at least one configured
+    let waOk = false;
+    try {
+      const waCount = (db.prepare('SELECT COUNT(*) as c FROM whatsapp_configs WHERE enabled = 1').get() as any).c;
+      waOk = waCount > 0;
+    } catch {}
+
+    res.json({ db: dbOk, smtp: smtpOk, openai: openaiOk, whatsapp: waOk });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// GET /api/admin/notifications — unified poll for admin notifications
+router.get('/notifications', (_req: AuthRequest, res: Response) => {
+  try {
+    const db = getDb();
+
+    // Overdue billings
+    const overdueCount = (db.prepare(`
+      SELECT COUNT(*) as c FROM billing b
+      JOIN users u ON u.id = b.user_id
+      WHERE b.billing_status = 'overdue' AND u.role NOT IN ('superadmin','subadmin')
+    `).get() as any).c;
+
+    // Billing due in next 7 days
+    const nowPlus7 = new Date(Date.now() + 7 * 86400000).toISOString();
+    const nowStr = new Date().toISOString();
+    const upcomingBillingCount = (db.prepare(`
+      SELECT COUNT(*) as c FROM billing b
+      JOIN users u ON u.id = b.user_id
+      WHERE b.billing_status = 'active' AND b.next_billing_date >= ? AND b.next_billing_date <= ?
+        AND u.role NOT IN ('superadmin','subadmin')
+    `).get(nowStr, nowPlus7) as any).c;
+
+    // New leads today
+    const newLeadsToday = (db.prepare(`
+      SELECT COUNT(*) as c FROM leads WHERE created_at >= datetime('now', 'start of day')
+    `).get() as any).c;
+
+    // Recent email errors
+    const emailErrors = (db.prepare(`
+      SELECT COUNT(*) as c FROM email_log WHERE status = 'error' AND created_at >= datetime('now', '-24 hours')
+    `).get() as any).c;
+
+    const total = overdueCount + upcomingBillingCount + (newLeadsToday > 0 ? 1 : 0) + emailErrors;
+
+    res.json({ total, overdueCount, upcomingBillingCount, newLeadsToday, emailErrors });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

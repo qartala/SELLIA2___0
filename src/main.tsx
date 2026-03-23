@@ -15,6 +15,7 @@ import Register from './pages/Register';
 import AdminPanel from './pages/AdminPanel';
 import Calendar from './pages/Calendar';
 import Collections from './pages/Collections';
+import Pipeline from './pages/Pipeline';
 import './index.css';
 
 const Loader = () => (
@@ -26,7 +27,7 @@ const Loader = () => (
   </div>
 );
 
-// Only for normal (non-superadmin) users
+// Only for normal (non-superadmin) users — clientes entran directo al Dashboard
 function ProtectedRoute() {
   const { user, loading } = useAuth();
   if (loading) return <Loader />;
@@ -92,6 +93,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/flows" element={<ModuleRoute feature="has_flows"><Flows /></ModuleRoute>} />
             <Route path="/calendar" element={<ModuleRoute feature="has_chats"><Calendar /></ModuleRoute>} />
             <Route path="/collections" element={<ModuleRoute feature="has_chats"><Collections /></ModuleRoute>} />
+            <Route path="/pipeline" element={<ModuleRoute feature="has_chats"><Pipeline /></ModuleRoute>} />
             <Route path="/ads" element={<ModuleRoute feature="has_ads"><Ads /></ModuleRoute>} />
             <Route path="/integrations" element={<ModuleRoute feature="has_integrations"><Integrations /></ModuleRoute>} />
             <Route path="/settings/*" element={<ModuleRoute feature="has_settings"><Settings /></ModuleRoute>} />

@@ -103,6 +103,11 @@ router.post('/login', (req: AuthRequest, res: Response) => {
         has_integrations: user.has_integrations,
         has_settings: user.has_settings,
         plan: user.plan,
+        onboarding_completed: !!user.onboarding_completed,
+        agent_name: user.agent_name || 'Asistente IA',
+        agent_tone: user.agent_tone || 'amigable',
+        industry: user.industry || '',
+        country: user.country || '',
       }
     });
   } catch (error: any) {
@@ -117,6 +122,7 @@ router.get('/me', authMiddleware, (req: AuthRequest, res: Response) => {
     const db = getDb();
     const user = db.prepare(`
       SELECT u.id, u.email, u.name, u.company, u.role, u.avatar_url, u.timezone, u.language, u.date_format, u.currency, u.created_at,
+        u.onboarding_completed, u.agent_name, u.agent_tone, u.industry, u.country, u.company_logo,
         COALESCE(f.has_dashboard, 1) as has_dashboard,
         COALESCE(f.has_chats, 1) as has_chats,
         COALESCE(f.has_flows, 1) as has_flows,
@@ -132,7 +138,14 @@ router.get('/me', authMiddleware, (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'Usuario no encontrado' });
       return;
     }
-    res.json(user);
+    res.json({
+      ...user,
+      onboarding_completed: !!user.onboarding_completed,
+      agent_name: user.agent_name || 'Asistente IA',
+      agent_tone: user.agent_tone || 'amigable',
+      industry: user.industry || '',
+      country: user.country || '',
+    });
   } catch (error: any) {
     console.error('Get me error:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -179,6 +192,55 @@ router.put('/password', authMiddleware, (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error('Change password error:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
+  }
+});
+
+// POST /api/auth/onboarding — complete onboarding wizard
+router.post('/onboarding', authMiddleware, (req: AuthRequest, res: Response) => {
+  try {
+    const { company, industry, country, companyLogo, agentName, agentTone, knowledgeBase, channel } = req.body;
+    const db = getDb();
+
+    db.prepare(`
+      UPDATE users SET
+        company = COALESCE(?, company),
+        industry = COALESCE(?, industry),
+        country = COALESCE(?, country),
+        company_logo = COALESCE(?, company_logo),
+        agent_name = COALESCE(?, agent_name),
+        agent_tone = COALESCE(?, agent_tone),
+        onboarding_completed = 1
+      WHERE id = ?
+    `).run(
+      company || null,
+      industry || null,
+      country || null,
+      companyLogo || null,
+      agentName || null,
+      agentTone || null,
+      req.userId
+    );
+
+    // Update knowledge base if provided
+    if (knowledgeBase) {
+      const existing = db.prepare('SELECT id FROM knowledge_base WHERE user_id = ?').get(req.userId);
+      if (existing) {
+        db.prepare('UPDATE knowledge_base SET content = ? WHERE user_id = ?').run(knowledgeBase, req.userId);
+      } else {
+        db.prepare('INSERT INTO knowledge_base (user_id, content) VALUES (?, ?)').run(req.userId, knowledgeBase);
+      }
+    }
+
+    // Log activity
+    db.prepare('INSERT INTO activity_logs (user_id, actor, action, action_color, details) VALUES (?, ?, ?, ?, ?)').run(
+      req.userId, 'Sistema', 'Onboarding Completado', 'green',
+      `Configuración inicial completada. Canal principal: ${channel || 'No especificado'}.`
+    );
+
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Onboarding error:', error);
+    res.status(500).json({ error: 'Error al guardar la configuración de onboarding' });
   }
 });
 

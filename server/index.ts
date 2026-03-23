@@ -16,8 +16,12 @@ import knowledgeRoutes from './routes/knowledge.js';
 import aiRoutes from './routes/ai.js';
 import dashboardRoutes from './routes/dashboard.js';
 import adminRoutes from './routes/admin.js';
+import billingRoutes from './routes/billing.js';
+import emailRoutes from './routes/email.js';
 import adsRoutes from './routes/ads.js';
 import whatsappRoutes from './routes/whatsapp.js';
+import instagramRoutes from './routes/instagram.js';
+import webchatRoutes from './routes/webchat.js';
 import calendarRoutes from './routes/calendar.js';
 import collectionsRoutes from './routes/collections.js';
 import { startCollectionScheduler } from './lib/collectionScheduler.js';
@@ -60,6 +64,8 @@ app.use(express.urlencoded({ extended: true }));
 // Public routes (no auth required)
 app.use('/api/auth', authRoutes);
 app.use('/api', whatsappRoutes); // includes /api/webhooks/whatsapp (public) + /api/whatsapp/* (protected inside)
+app.use('/api', instagramRoutes); // includes /api/webhooks/instagram (public) + /api/instagram/* (protected inside)
+app.use('/api', webchatRoutes);   // includes /api/webchat/* (public for widget, protected for config)
 
 // Protected routes (auth required)
 app.use('/api/leads', authMiddleware, leadsRoutes);
@@ -72,6 +78,8 @@ app.use('/api/knowledge', authMiddleware, knowledgeRoutes);
 app.use('/api/ai', authMiddleware, aiRoutes);
 app.use('/api/dashboard', authMiddleware, dashboardRoutes);
 app.use('/api/admin', authMiddleware, adminRoutes);
+app.use('/api/admin', authMiddleware, billingRoutes);
+app.use('/api/admin', authMiddleware, emailRoutes);
 app.use('/api/ads', authMiddleware, adsRoutes);
 app.use('/api/calendar', calendarRoutes);
 app.use('/api/collections', authMiddleware, collectionsRoutes);

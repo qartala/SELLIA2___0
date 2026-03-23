@@ -17,7 +17,10 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
 
-import { TriggerNode, ActionNode, ConditionNode, IntegrationNode } from '../components/FlowBuilder/CustomNodes';
+import {
+  TriggerNode, ActionNode, ConditionNode, IntegrationNode,
+  DelayNode, IfElseNode, ABTestNode, AssignAgentNode, WebhookCallNode, UpdateLeadNode,
+} from '../components/FlowBuilder/CustomNodes';
 import Sidebar from '../components/FlowBuilder/Sidebar';
 
 const nodeTypes = {
@@ -25,6 +28,12 @@ const nodeTypes = {
   action: ActionNode,
   condition: ConditionNode,
   integration: IntegrationNode,
+  delay: DelayNode,
+  ifelse: IfElseNode,
+  abtest: ABTestNode,
+  assign: AssignAgentNode,
+  webhookcall: WebhookCallNode,
+  updatelead: UpdateLeadNode,
 };
 
 const initialNodes: Node[] = [

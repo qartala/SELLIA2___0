@@ -7,6 +7,7 @@ const INTEGRATIONS = [
   { id: 1, name: "WhatsApp Business API", category: "Canales", status: "disconnected", icon: "💬", desc: "Conecta tu número oficial de WhatsApp." },
   { id: 2, name: "Instagram Direct", category: "Canales", status: "disconnected", icon: "📸", desc: "Automatiza respuestas en Instagram." },
   { id: 3, name: "Facebook Messenger", category: "Canales", status: "disconnected", icon: "📘", desc: "Atiende clientes desde tu Fanpage." },
+  { id: 10, name: "Webchat Widget", category: "Canales", status: "disconnected", icon: "🌐", desc: "Embebe un chat en tu sitio web con un snippet de JS." },
   { id: 4, name: "HubSpot CRM", category: "CRM", status: "disconnected", icon: "🟧", desc: "Sincroniza leads y actividades." },
   { id: 5, name: "Salesforce", category: "CRM", status: "disconnected", icon: "☁️", desc: "Integración bidireccional de datos." },
   { id: 6, name: "Stripe", category: "Pagos", status: "disconnected", icon: "💳", desc: "Procesa pagos directamente en el chat." },
@@ -295,6 +296,453 @@ function WhatsAppModal({ darkMode, onClose, onConnected }: { darkMode: boolean; 
   );
 }
 
+// ─── Webchat modal ────────────────────────────────────────────────────────────
+
+function WebchatModal({ darkMode, onClose, onConnected }: { darkMode: boolean; onClose: () => void; onConnected: () => void }) {
+  const [config, setConfig] = useState<any>(null);
+  const [widgetName, setWidgetName] = useState('Asistente');
+  const [widgetColor, setWidgetColor] = useState('#6366f1');
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
+
+  const showMsg = (msg: string, ok = true) => {
+    setToast({ msg, ok });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  useEffect(() => {
+    api.getWebchatConfig().then((data) => {
+      setConfig(data);
+      if (data.connected) {
+        setWidgetName(data.widgetName || 'Asistente');
+        setWidgetColor(data.widgetColor || '#6366f1');
+      }
+    }).catch(() => {});
+  }, []);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const result = await api.saveWebchatConfig({ widgetName, widgetColor });
+      setConfig({ connected: true, token: result.token, widgetName, widgetColor });
+      showMsg('¡Widget de Webchat configurado!');
+      onConnected();
+    } catch (e: any) {
+      showMsg(e.message || 'Error al guardar.', false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    try {
+      await api.deleteWebchatConfig();
+      setConfig({ connected: false });
+      showMsg('Webchat desconectado.');
+      onConnected();
+    } catch (e: any) {
+      showMsg(e.message || 'Error al desconectar.', false);
+    }
+  };
+
+  const embedCode = config?.token
+    ? `<script src="${window.location.origin}/webchat.js" data-token="${config.token}" data-name="${widgetName}" data-color="${widgetColor}"><\/script>`
+    : '';
+
+  const handleCopy = () => {
+    if (!embedCode) return;
+    navigator.clipboard.writeText(embedCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const dm = darkMode;
+  const fieldCls = cn(
+    "w-full px-4 py-2 rounded-lg text-sm outline-none border",
+    dm ? "bg-slate-800 border-slate-700 text-white focus:border-indigo-500" : "bg-white border-slate-200 focus:border-indigo-500"
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto">
+      <div className={cn("w-full max-w-lg rounded-2xl shadow-xl my-4", dm ? "bg-slate-900 border border-slate-800" : "bg-white")}>
+
+        {/* Header */}
+        <div className={cn("flex justify-between items-center p-6 border-b", dm ? "border-slate-800" : "border-slate-100")}>
+          <div className="flex items-center gap-3">
+            <div className={cn("w-10 h-10 rounded-lg border flex items-center justify-center text-xl", dm ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-100")}>
+              💬
+            </div>
+            <div>
+              <h3 className={cn("font-semibold", dm ? "text-white" : "text-slate-900")}>Webchat Widget</h3>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className={cn("w-1.5 h-1.5 rounded-full", config?.connected ? "bg-emerald-500" : "bg-slate-400")} />
+                <p className={cn("text-xs", dm ? "text-slate-400" : "text-slate-500")}>
+                  {config?.connected ? 'Activo' : 'Sin configurar'}
+                </p>
+              </div>
+            </div>
+          </div>
+          <button onClick={onClose} className={cn("p-2 rounded-lg transition-colors", dm ? "hover:bg-slate-800 text-slate-400" : "hover:bg-slate-100 text-slate-500")}>
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5">
+
+          {/* Widget name */}
+          <div>
+            <label className={cn("block text-sm font-medium mb-1", dm ? "text-slate-300" : "text-slate-700")}>
+              Nombre del asistente
+            </label>
+            <input
+              type="text"
+              value={widgetName}
+              onChange={(e) => setWidgetName(e.target.value)}
+              placeholder="Ej: Soporte, Ventas, Asistente"
+              className={fieldCls}
+            />
+          </div>
+
+          {/* Color picker */}
+          <div>
+            <label className={cn("block text-sm font-medium mb-2", dm ? "text-slate-300" : "text-slate-700")}>
+              Color del widget
+            </label>
+            <div className="flex items-center gap-3">
+              <input
+                type="color"
+                value={widgetColor}
+                onChange={(e) => setWidgetColor(e.target.value)}
+                className="w-10 h-10 rounded-lg border cursor-pointer"
+              />
+              <span className={cn("text-sm font-mono", dm ? "text-slate-300" : "text-slate-600")}>{widgetColor}</span>
+              <div className="flex gap-1.5">
+                {['#6366f1', '#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6'].map(c => (
+                  <button
+                    key={c}
+                    onClick={() => setWidgetColor(c)}
+                    className="w-6 h-6 rounded-full border-2 transition-all"
+                    style={{ background: c, borderColor: widgetColor === c ? 'white' : 'transparent', outline: widgetColor === c ? `2px solid ${c}` : 'none' }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Embed code (only after save) */}
+          {config?.token && (
+            <div>
+              <label className={cn("block text-xs font-semibold uppercase tracking-wider mb-2", dm ? "text-slate-400" : "text-slate-500")}>
+                Código de instalación (pegar antes de &lt;/body&gt;)
+              </label>
+              <div className={cn("relative rounded-lg border overflow-hidden", dm ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-200")}>
+                <pre className={cn("text-xs p-3 overflow-x-auto whitespace-pre-wrap break-all", dm ? "text-slate-300" : "text-slate-700")}>
+                  {embedCode}
+                </pre>
+                <button
+                  onClick={handleCopy}
+                  className={cn(
+                    "absolute top-2 right-2 px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 transition-colors",
+                    copied ? "bg-emerald-600 text-white" : dm ? "bg-slate-700 text-slate-300 hover:bg-slate-600" : "bg-white text-slate-700 hover:bg-slate-100 border border-slate-200"
+                  )}
+                >
+                  <Copy className="w-3 h-3" />
+                  {copied ? 'Copiado' : 'Copiar'}
+                </button>
+              </div>
+              <p className={cn("text-xs mt-1.5", dm ? "text-slate-500" : "text-slate-400")}>
+                Pega este snippet en cualquier página web para activar el chat.
+              </p>
+            </div>
+          )}
+
+          {/* Preview */}
+          <div className={cn("p-4 rounded-xl border", dm ? "bg-slate-800/60 border-slate-700" : "bg-slate-50 border-slate-200")}>
+            <p className={cn("text-xs font-semibold uppercase tracking-wider mb-3", dm ? "text-slate-400" : "text-slate-500")}>Vista previa del botón</p>
+            <div className="flex items-center gap-3">
+              <div
+                className="w-12 h-12 rounded-full flex items-center justify-center shadow-lg cursor-pointer"
+                style={{ background: widgetColor }}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="white">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+              </div>
+              <div>
+                <p className={cn("text-sm font-semibold", dm ? "text-white" : "text-slate-900")}>{widgetName || 'Asistente'}</p>
+                <p className={cn("text-xs", dm ? "text-slate-400" : "text-slate-500")}>Así verán el widget tus visitantes</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Toast */}
+          {toast && (
+            <div className={cn("px-4 py-3 rounded-lg text-sm font-medium", toast.ok ? (dm ? "bg-emerald-500/20 text-emerald-300" : "bg-emerald-50 text-emerald-700") : (dm ? "bg-red-500/20 text-red-300" : "bg-red-50 text-red-700"))}>
+              {toast.msg}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className={cn("flex justify-between p-6 border-t", dm ? "border-slate-800 bg-slate-900/50" : "border-slate-100 bg-slate-50")}>
+          {config?.connected ? (
+            <button onClick={handleDisconnect} className="px-4 py-2 text-sm font-medium text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-lg transition-colors">
+              Desconectar
+            </button>
+          ) : (
+            <div />
+          )}
+          <div className="flex gap-2">
+            <button onClick={onClose} className={cn("px-4 py-2 text-sm font-medium rounded-lg transition-colors", dm ? "text-slate-300 hover:bg-slate-800" : "text-slate-600 hover:bg-slate-100")}>
+              Cerrar
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors shadow-sm disabled:opacity-50 flex items-center gap-2"
+            >
+              {saving && <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />}
+              {saving ? 'Guardando...' : config?.connected ? 'Actualizar Widget' : 'Activar Widget'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Instagram modal ──────────────────────────────────────────────────────────
+
+function InstagramModal({ darkMode, onClose, onConnected }: { darkMode: boolean; onClose: () => void; onConnected: () => void }) {
+  const [igConfig, setIgConfig] = useState<any>(null);
+  const [businessAccountId, setBusinessAccountId] = useState('');
+  const [accessToken, setAccessToken] = useState('');
+  const [verifyToken, setVerifyToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
+
+  const webhookUrl = `${window.location.origin}/api/webhooks/instagram`;
+
+  const showMsg = (msg: string, ok = true) => {
+    setToast({ msg, ok });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  useEffect(() => {
+    api.getInstagramStatus().then((data) => {
+      setIgConfig(data);
+      if (data.connected) {
+        setBusinessAccountId(data.businessAccountId || '');
+        setVerifyToken(data.verifyToken || '');
+      }
+    }).catch(() => {});
+  }, []);
+
+  const handleSave = async () => {
+    if (!businessAccountId.trim() || !accessToken.trim()) {
+      showMsg('Business Account ID y Access Token son obligatorios.', false);
+      return;
+    }
+    setSaving(true);
+    try {
+      const result = await api.saveInstagramConfig({ businessAccountId, accessToken, verifyToken });
+      setVerifyToken(result.verifyToken);
+      setIgConfig({ connected: true, businessAccountId, verifyToken: result.verifyToken });
+      showMsg('¡Instagram Business conectado correctamente!');
+      onConnected();
+    } catch (e: any) {
+      showMsg(e.message || 'Error al guardar.', false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    try {
+      await api.deleteInstagramConfig();
+      setIgConfig({ connected: false });
+      setBusinessAccountId('');
+      setAccessToken('');
+      setVerifyToken('');
+      showMsg('Instagram desconectado.');
+      onConnected();
+    } catch (e: any) {
+      showMsg(e.message || 'Error al desconectar.', false);
+    }
+  };
+
+  const handleCopy = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const dm = darkMode;
+  const fieldCls = cn(
+    "w-full px-4 py-2 rounded-lg text-sm outline-none border",
+    dm ? "bg-slate-800 border-slate-700 text-white focus:border-indigo-500" : "bg-white border-slate-200 focus:border-indigo-500"
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto">
+      <div className={cn("w-full max-w-lg rounded-2xl shadow-xl my-4", dm ? "bg-slate-900 border border-slate-800" : "bg-white")}>
+
+        {/* Header */}
+        <div className={cn("flex justify-between items-center p-6 border-b", dm ? "border-slate-800" : "border-slate-100")}>
+          <div className="flex items-center gap-3">
+            <div className={cn("w-10 h-10 rounded-lg border flex items-center justify-center text-xl", dm ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-100")}>
+              📸
+            </div>
+            <div>
+              <h3 className={cn("font-semibold", dm ? "text-white" : "text-slate-900")}>Instagram Business</h3>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className={cn("w-1.5 h-1.5 rounded-full", igConfig?.connected ? "bg-emerald-500" : "bg-slate-400")} />
+                <p className={cn("text-xs", dm ? "text-slate-400" : "text-slate-500")}>
+                  {igConfig?.connected ? 'Conectado' : 'Sin configurar'}
+                </p>
+              </div>
+            </div>
+          </div>
+          <button onClick={onClose} className={cn("p-2 rounded-lg transition-colors", dm ? "hover:bg-slate-800 text-slate-400" : "hover:bg-slate-100 text-slate-500")}>
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5">
+
+          {/* Instructions */}
+          <div className={cn("p-4 rounded-xl border text-sm space-y-2", dm ? "bg-slate-800/60 border-slate-700 text-slate-300" : "bg-purple-50 border-purple-100 text-purple-800")}>
+            <p className="font-semibold">Pasos para conectar:</p>
+            <ol className="list-decimal list-inside space-y-1 text-xs">
+              <li>Entra a <strong>Meta Business Suite</strong> → Configuración → Cuentas de Instagram</li>
+              <li>Copia tu <strong>Instagram Business Account ID</strong></li>
+              <li>Ve a <strong>Meta for Developers</strong> → Tu App → Instagram → Configuración de API</li>
+              <li>Genera un <strong>Token de acceso</strong> de larga duración (System User Token)</li>
+              <li>En la app de Meta, configura el webhook con la URL de abajo y el Verify Token</li>
+              <li>Suscríbete al campo <code className="bg-black/10 px-1 rounded">messages</code></li>
+            </ol>
+          </div>
+
+          {/* Webhook URL */}
+          <div>
+            <label className={cn("block text-xs font-semibold uppercase tracking-wider mb-2", dm ? "text-slate-400" : "text-slate-500")}>
+              URL del Webhook (pegar en Meta Developer Console)
+            </label>
+            <div className="flex gap-2">
+              <input
+                readOnly
+                value={webhookUrl}
+                className={cn("flex-1 px-3 py-2 rounded-lg text-sm font-mono border outline-none", dm ? "bg-slate-800 border-slate-700 text-slate-300" : "bg-slate-50 border-slate-200 text-slate-700")}
+              />
+              <button onClick={() => handleCopy(webhookUrl)} className={cn("px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1 transition-colors", copied ? "bg-emerald-600 text-white" : dm ? "bg-slate-700 text-slate-300 hover:bg-slate-600" : "bg-slate-100 text-slate-700 hover:bg-slate-200")}>
+                <Copy className="w-4 h-4" />
+                {copied ? 'Copiado' : 'Copiar'}
+              </button>
+            </div>
+          </div>
+
+          {/* Business Account ID */}
+          <div>
+            <label className={cn("block text-sm font-medium mb-1", dm ? "text-slate-300" : "text-slate-700")}>
+              Instagram Business Account ID <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              value={businessAccountId}
+              onChange={(e) => setBusinessAccountId(e.target.value)}
+              placeholder="Ej: 17841400000000000"
+              className={fieldCls}
+            />
+            <p className={cn("text-xs mt-1", dm ? "text-slate-500" : "text-slate-400")}>
+              Encuéntralo en Meta Business Suite → Configuración → Cuentas de Instagram.
+            </p>
+          </div>
+
+          {/* Access Token */}
+          <div>
+            <label className={cn("block text-sm font-medium mb-1", dm ? "text-slate-300" : "text-slate-700")}>
+              Access Token (larga duración) <span className="text-red-500">*</span>
+            </label>
+            <div className="relative">
+              <input
+                type={showToken ? 'text' : 'password'}
+                value={accessToken}
+                onChange={(e) => setAccessToken(e.target.value)}
+                placeholder={igConfig?.connected ? 'Token guardado (introduce el nuevo para actualizar)' : 'EAAxxxxxxxxxxxxx...'}
+                className={cn(fieldCls, "pr-10")}
+              />
+              <button onClick={() => setShowToken(!showToken)} className={cn("absolute right-3 top-1/2 -translate-y-1/2", dm ? "text-slate-400 hover:text-slate-300" : "text-slate-400 hover:text-slate-600")}>
+                {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            <p className={cn("text-xs mt-1", dm ? "text-slate-500" : "text-slate-400")}>
+              Usa un System User Token permanente desde Meta Business Suite → Configuración → Usuarios del sistema.
+            </p>
+          </div>
+
+          {/* Verify Token */}
+          <div>
+            <label className={cn("block text-sm font-medium mb-1", dm ? "text-slate-300" : "text-slate-700")}>
+              Verify Token
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={verifyToken}
+                onChange={(e) => setVerifyToken(e.target.value)}
+                placeholder="Se genera automáticamente si lo dejas vacío"
+                className={cn(fieldCls, "font-mono flex-1")}
+              />
+              {verifyToken && (
+                <button onClick={() => handleCopy(verifyToken)} className={cn("px-3 py-2 rounded-lg text-sm font-medium flex items-center gap-1 transition-colors shrink-0", dm ? "bg-slate-700 text-slate-300 hover:bg-slate-600" : "bg-slate-100 text-slate-700 hover:bg-slate-200")}>
+                  <Copy className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <p className={cn("text-xs mt-1", dm ? "text-slate-500" : "text-slate-400")}>
+              Pega este valor en "Verify Token" al configurar el webhook en Meta Developer Console.
+            </p>
+          </div>
+
+          {/* Toast */}
+          {toast && (
+            <div className={cn("px-4 py-3 rounded-lg text-sm font-medium", toast.ok ? (dm ? "bg-emerald-500/20 text-emerald-300" : "bg-emerald-50 text-emerald-700") : (dm ? "bg-red-500/20 text-red-300" : "bg-red-50 text-red-700"))}>
+              {toast.msg}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className={cn("flex justify-between p-6 border-t", dm ? "border-slate-800 bg-slate-900/50" : "border-slate-100 bg-slate-50")}>
+          {igConfig?.connected ? (
+            <button onClick={handleDisconnect} className="px-4 py-2 text-sm font-medium text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-lg transition-colors">
+              Desconectar
+            </button>
+          ) : (
+            <div />
+          )}
+          <div className="flex gap-2">
+            <button onClick={onClose} className={cn("px-4 py-2 text-sm font-medium rounded-lg transition-colors", dm ? "text-slate-300 hover:bg-slate-800" : "text-slate-600 hover:bg-slate-100")}>
+              Cerrar
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors shadow-sm disabled:opacity-50 flex items-center gap-2"
+            >
+              {saving && <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />}
+              {saving ? 'Guardando...' : 'Guardar y Conectar'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 export default function Integrations() {
@@ -305,6 +753,8 @@ export default function Integrations() {
   const [activeCategory, setActiveCategory] = useState("Todos");
   const [selectedIntegration, setSelectedIntegration] = useState<any | null>(null);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
+  const [showInstagramModal, setShowInstagramModal] = useState(false);
+  const [showWebchatModal, setShowWebchatModal] = useState(false);
 
   const filteredIntegrations = integrations.filter(int => {
     const matchesSearch = int.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -350,6 +800,28 @@ export default function Integrations() {
     } catch (_) {}
   };
 
+  const refreshInstagramStatus = async () => {
+    try {
+      const igData = await api.getInstagramStatus();
+      setIntegrations(prev => prev.map(i =>
+        i.name === 'Instagram Direct'
+          ? { ...i, status: igData.connected ? 'connected' : 'disconnected' }
+          : i
+      ));
+    } catch (_) {}
+  };
+
+  const refreshWebchatStatus = async () => {
+    try {
+      const wcData = await api.getWebchatConfig();
+      setIntegrations(prev => prev.map(i =>
+        i.name === 'Webchat Widget'
+          ? { ...i, status: wcData.connected ? 'connected' : 'disconnected' }
+          : i
+      ));
+    } catch (_) {}
+  };
+
   useEffect(() => {
     const localAdsStatus = JSON.parse(localStorage.getItem('connected_ads') || '{}');
 
@@ -370,6 +842,8 @@ export default function Integrations() {
     }).catch(console.error);
 
     refreshWhatsAppStatus();
+    refreshInstagramStatus();
+    refreshWebchatStatus();
   }, []);
 
   useEffect(() => {
@@ -397,9 +871,16 @@ export default function Integrations() {
   }, []);
 
   const handleConnect = async (integration: any) => {
-    // WhatsApp gets its own modal
     if (integration.name === 'WhatsApp Business API') {
       setShowWhatsAppModal(true);
+      return;
+    }
+    if (integration.name === 'Instagram Direct') {
+      setShowInstagramModal(true);
+      return;
+    }
+    if (integration.name === 'Webchat Widget') {
+      setShowWebchatModal(true);
       return;
     }
 
@@ -430,6 +911,14 @@ export default function Integrations() {
   const handleConfigureClick = (integration: any) => {
     if (integration.name === 'WhatsApp Business API') {
       setShowWhatsAppModal(true);
+      return;
+    }
+    if (integration.name === 'Instagram Direct') {
+      setShowInstagramModal(true);
+      return;
+    }
+    if (integration.name === 'Webchat Widget') {
+      setShowWebchatModal(true);
       return;
     }
     setSelectedIntegration(integration);
@@ -580,6 +1069,24 @@ export default function Integrations() {
           darkMode={darkMode}
           onClose={() => setShowWhatsAppModal(false)}
           onConnected={() => { refreshWhatsAppStatus(); }}
+        />
+      )}
+
+      {/* Instagram modal */}
+      {showInstagramModal && (
+        <InstagramModal
+          darkMode={darkMode}
+          onClose={() => setShowInstagramModal(false)}
+          onConnected={() => { refreshInstagramStatus(); }}
+        />
+      )}
+
+      {/* Webchat modal */}
+      {showWebchatModal && (
+        <WebchatModal
+          darkMode={darkMode}
+          onClose={() => setShowWebchatModal(false)}
+          onConnected={() => { refreshWebchatStatus(); }}
         />
       )}
 

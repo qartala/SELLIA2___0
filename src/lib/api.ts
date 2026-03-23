@@ -79,6 +79,13 @@ class ApiClient {
     return this.request<any>('PUT', '/auth/password', data);
   }
 
+  async completeOnboarding(data: {
+    company?: string; industry?: string; country?: string; companyLogo?: string;
+    agentName?: string; agentTone?: string; knowledgeBase?: string; channel?: string;
+  }) {
+    return this.request<{ success: boolean }>('POST', '/auth/onboarding', data);
+  }
+
   // Leads
   async getLeads(filters?: { status?: string; channel?: string; search?: string }) {
     const params = new URLSearchParams();
@@ -87,6 +94,10 @@ class ApiClient {
     if (filters?.search) params.set('search', filters.search);
     const qs = params.toString();
     return this.request<any[]>('GET', `/leads${qs ? '?' + qs : ''}`);
+  }
+
+  async getPipeline() {
+    return this.request<{ columns: Record<string, any[]> }>('GET', '/leads/pipeline');
   }
 
   async createLead(data: any) {
@@ -115,6 +126,36 @@ class ApiClient {
 
   async updateInsights(leadId: number, data: any) {
     return this.request<any>('PUT', `/leads/${leadId}/insights`, data);
+  }
+
+  async setHumanMode(leadId: number, humanMode: boolean) {
+    return this.request<{ success: boolean; humanMode: boolean }>('PATCH', `/leads/${leadId}/human-mode`, { humanMode });
+  }
+
+  // Instagram
+  async getInstagramStatus() {
+    return this.request<{ connected: boolean; businessAccountId?: string; verifyToken?: string; webhookUrl?: string }>('GET', '/instagram/status');
+  }
+
+  async saveInstagramConfig(data: { businessAccountId: string; accessToken: string; verifyToken?: string }) {
+    return this.request<{ success: boolean; verifyToken: string; webhookUrl: string }>('PUT', '/instagram/config', data);
+  }
+
+  async deleteInstagramConfig() {
+    return this.request<{ success: boolean }>('DELETE', '/instagram/config');
+  }
+
+  // Webchat
+  async getWebchatConfig() {
+    return this.request<{ connected: boolean; token?: string; widgetName?: string; widgetColor?: string; widgetAvatar?: string }>('GET', '/webchat/config');
+  }
+
+  async saveWebchatConfig(data: { widgetName?: string; widgetColor?: string; widgetAvatar?: string }) {
+    return this.request<{ success: boolean; token: string }>('POST', '/webchat/config', data);
+  }
+
+  async deleteWebchatConfig() {
+    return this.request<{ success: boolean }>('DELETE', '/webchat/config');
   }
 
   // Campaigns
@@ -447,6 +488,8 @@ class ApiClient {
       suggestions: string[];
       kbSuggestions: string[];
       conversionScore: number;
+      topObjections: string[];
+      conversionFunnel: { nuevo: number; calificado: number; enNegociacion: number; cerradoGanado: number; cerradoPerdido: number };
     }>('POST', '/admin/growth-analyze', { userId });
   }
 
@@ -486,6 +529,11 @@ class ApiClient {
     return this.request<{ success: boolean; verifyToken: string }>('PUT', '/admin/sellia-whatsapp', data);
   }
 
+  // Admin — get superadmin's own leads enriched with last message (for pipeline)
+  async adminGetSelliaLeads() {
+    return this.request<any[]>('GET', '/admin/sellia-leads');
+  }
+
   // Admin — get recent leads across all clients (for notifications)
   async adminGetRecentLeads() {
     return this.request<any[]>('GET', '/admin/leads/recent');
@@ -515,6 +563,41 @@ class ApiClient {
   async adminGetUserStats(userId: number) {
     return this.request<any>('GET', `/admin/users/${userId}/stats`);
   }
+
+  // Admin — Billing (Sellia subscriptions)
+  async adminGetBillingSummary() {
+    return this.request<{ mrr: number; arr: number; activeCount: number; overdueCount: number; upcomingCount: number }>('GET', '/admin/billing/summary');
+  }
+  async adminGetBillingClients() { return this.request<any[]>('GET', '/admin/billing'); }
+  async adminUpdateBilling(userId: number, data: { billingStatus?: string; nextBillingDate?: string; notes?: string }) {
+    return this.request<any>('PUT', `/admin/billing/${userId}`, data);
+  }
+  async adminBillingPay(userId: number) { return this.request<any>('POST', `/admin/billing/${userId}/pay`); }
+  async adminBillingSuspend(userId: number) { return this.request<any>('POST', `/admin/billing/${userId}/suspend`); }
+  async adminBillingReactivate(userId: number) { return this.request<any>('POST', `/admin/billing/${userId}/reactivate`); }
+
+  // Admin — Email config (global SMTP)
+  async adminGetSmtpConfig() { return this.request<any>('GET', '/admin/email/smtp'); }
+  async adminUpdateSmtpConfig(data: any) { return this.request<any>('PUT', '/admin/email/smtp', data); }
+  async adminTestSmtp(to?: string) { return this.request<any>('POST', '/admin/email/test', { to }); }
+  async adminGetEmailTemplates() { return this.request<any[]>('GET', '/admin/email/templates'); }
+  async adminUpdateEmailTemplate(key: string, data: any) { return this.request<any>('PUT', `/admin/email/templates/${key}`, data); }
+  async adminGetEmailRules() { return this.request<any[]>('GET', '/admin/email/rules'); }
+  async adminUpdateEmailRules(rules: any[]) { return this.request<any>('PUT', '/admin/email/rules', rules); }
+  async adminGetEmailLog() { return this.request<any[]>('GET', '/admin/email/log'); }
+
+  // Admin — Platform health & notifications
+  async adminGetHealth() { return this.request<{ db: boolean; smtp: boolean; openai: boolean; whatsapp: boolean }>('GET', '/admin/health'); }
+  async adminGetNotifications() { return this.request<{ total: number; overdueCount: number; upcomingBillingCount: number; newLeadsToday: number; emailErrors: number }>('GET', '/admin/notifications'); }
+
+  // Admin — KB versions
+  async adminGetKbVersions(userId: number) { return this.request<any[]>('GET', `/admin/users/${userId}/knowledge/versions`); }
+  async adminRestoreKbVersion(userId: number, versionId: number) { return this.request<any>('POST', `/admin/users/${userId}/knowledge/restore/${versionId}`); }
+
+  // Admin — per-client password & AI config
+  async adminUpdateUserPassword(userId: number, password: string) { return this.request<any>('PUT', `/admin/users/${userId}/password`, { password }); }
+  async adminGetUserAiConfig(userId: number) { return this.request<{ model: string; autoClassify: boolean }>('GET', `/admin/users/${userId}/ai-config`); }
+  async adminUpdateUserAiConfig(userId: number, data: { model: string; autoClassify: boolean }) { return this.request<any>('PUT', `/admin/users/${userId}/ai-config`, data); }
 
   // Collections
   async getCollections() { return this.request<any[]>('GET', '/collections'); }
